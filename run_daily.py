@@ -1,6 +1,7 @@
 """
 每个交易日收盘后运行：
-1. 从新浪财经抓取中证1000股指期权（mo）、沪深300股指期权（io）近月、次月的完整报价
+1. 从新浪财经抓取中证1000股指期权（mo）、沪深300股指期权（io）近月、次月的完整报价；
+   另用创业板ETF（159915）、科创50ETF（588000）期权计算 vix_cyb、vix_kcb
 2. 按 Cboe VIX 方法计算 30 天隐含波动率指数（见 vix_calc.py）
 3. 从期权论坛下载 QVIX 各版本，用于核对和历史分位
 4. 结果写入 data/ 目录（同一天重复运行会覆盖当天那一行）
@@ -11,6 +12,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import sys
 import traceback
 
@@ -45,6 +47,163 @@ def third_friday(year: int, month: int) -> dt.date:
 def add_month(y, m, k):
     m2 = m + k
     return y + (m2 - 1) // 12, (m2 - 1) % 12 + 1
+
+
+def fourth_wednesday(year: int, month: int) -> dt.date:
+    """ETF 期权到期日：每月第四个星期三（遇节假日顺延的情况未处理）。"""
+    c = calendar.Calendar(firstweekday=calendar.MONDAY)
+    weds = [d for d in c.itermonthdates(year, month) if d.weekday() == 2 and d.month == month]
+    return weds[3]
+
+
+ETF_INDEXES = [("cyb", "创业板ETF", "vix_cyb"), ("kcb", "588000", "vix_kcb")]
+
+
+def _chain_from_records(records) -> pd.DataFrame:
+    """records 为 (行权价, 'C'/'P', 买价, 卖价, 最新价)，拼成 term_variance 需要的链。"""
+    data = {}
+    for strike, cp, bid, ask, last in records:
+        if bid > 0 and ask >= bid:
+            q = (bid, ask, last)
+        elif last > 0:            # 没有有效买卖价（如上交所只有最新价）：用最新价顶替，并让买价>0 以便通过虚值筛选
+            q = (last, last, last)
+        else:
+            continue
+        data.setdefault(strike, {})[cp] = q
+    rows = []
+    for strike in sorted(data):
+        item = data[strike]
+        c = item.get("C", (0, 0, 0))
+        p = item.get("P", (0, 0, 0))
+        rows.append({"strike": strike, "call_bid": c[0], "call_ask": c[1], "call_last": c[2],
+                     "put_bid": p[0], "put_ask": p[1], "put_last": p[2]})
+    return pd.DataFrame(rows)
+
+
+def fetch_sina_option_quotes(codes) -> dict:
+    """新浪 ETF 期权报价：CON_OP_<code>，字段 1/2/3 分别为买价、卖价、最新价。"""
+    out = {}
+    for i in range(0, len(codes), 40):
+        chunk = codes[i:i + 40]
+        url = "https://hq.sinajs.cn/list=" + ",".join("CON_OP_" + c for c in chunk)
+        r = requests.get(url, headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"}, timeout=30)
+        r.encoding = "gbk"
+        for line in r.text.splitlines():
+            if '="' not in line:
+                continue
+            head, body = line.split('="', 1)
+            vals = body.rstrip('";').split(",")
+            if len(vals) < 4:
+                continue
+            try:
+                out[head.rsplit("CON_OP_", 1)[-1]] = (float(vals[1]), float(vals[2]), float(vals[3]))
+            except ValueError:
+                continue
+    return out
+
+
+_SZSE_CACHE = None
+
+
+def fetch_szse_options() -> pd.DataFrame:
+    """深交所期权合约列表（含标的、类型、行权价、到期日），带进程内缓存。"""
+    global _SZSE_CACHE
+    if _SZSE_CACHE is not None:
+        return _SZSE_CACHE
+    url = "http://www.szse.cn/api/report/ShowReport/data"
+    params = {"SHOWTYPE": "JSON", "CATALOGID": "ysplbrb", "TABKEY": "tab1", "PAGENO": "1"}
+    js = requests.get(url, params=params, headers={**HEADERS, "Referer": "http://www.szse.cn/"}, timeout=30).json()
+    pages = js[0]["metadata"]["pagecount"]
+    rows = list(js[0]["data"])
+    for page in range(2, pages + 1):
+        params["PAGENO"] = str(page)
+        js = requests.get(url, params=params, headers={**HEADERS, "Referer": "http://www.szse.cn/"}, timeout=30).json()
+        rows += js[0]["data"]
+    df = pd.DataFrame(rows)
+    df["strike"] = pd.to_numeric(df["xqj"], errors="coerce")
+    df["expiry"] = pd.to_datetime(df["xqrq"], errors="coerce").dt.date
+    _SZSE_CACHE = df.dropna(subset=["strike", "expiry"])
+    return _SZSE_CACHE
+
+
+def szse_chain(year: int, month: int, underlying: str):
+    """创业板ETF 期权：合约来自深交所，报价来自新浪。"""
+    df = fetch_szse_options()
+    sub = df[(df["bdmc"] == underlying) & (df["expiry"].map(lambda d: (d.year, d.month) == (year, month)))]
+    if sub.empty:
+        return None, None
+    quotes = fetch_sina_option_quotes(list(sub["hydm"]))
+    records = []
+    for _, r in sub.iterrows():
+        bid, ask, last = quotes.get(r["hydm"], (0.0, 0.0, 0.0))
+        records.append((r["strike"], "C" if r["hylx"] == "认购" else "P", bid, ask, last))
+    chain = _chain_from_records(records)
+    if chain.empty:
+        return None, None
+    chain["source"] = "szse+sina"
+    return min(sub["expiry"]), chain
+
+
+def sse_chain(year: int, month: int, underlying: str):
+    """上交所 ETF 期权（科创50）：合约与最新价来自上证云行情，无买卖价，用最新价代替。"""
+    url = f"http://yunhq.sse.com.cn:32041/v1/sho/list/tstyle/{underlying}_{month}"
+    r = requests.get(url, params={"select": "contractid,last,chg_rate,presetpx,exepx"},
+                     headers={**HEADERS, "Referer": "http://www.sse.com.cn/"}, timeout=30)
+    lst = (r.json() or {}).get("list") or []
+    records = []
+    for item in lst:
+        cid, last = str(item[0]), float(item[1] or 0)
+        m = re.match(r"^\d{6}([CP])\d{4}[A-Z](\d+)$", cid)
+        if not m:
+            continue
+        records.append((int(m.group(2)) / 1000, m.group(1), 0.0, 0.0, last))
+    chain = _chain_from_records(records)
+    if chain.empty:
+        return None, None
+    chain["source"] = "sse"
+    return fourth_wednesday(year, month), chain
+
+
+def compute_etf_index(kind: str, underlying: str, now: dt.datetime, notes: list):
+    """返回 (vix, 诊断信息)；失败返回 (None, info)。"""
+    terms = []
+    info = {}
+    fetch = szse_chain if kind == "cyb" else sse_chain
+    for k in range(0, 4):
+        y, m = add_month(now.year, now.month, k)
+        try:
+            exp, chain = fetch(y, m, underlying)
+        except Exception as e:  # noqa
+            notes.append(f"{underlying}{y % 100:02d}{m:02d} 抓取失败: {e}")
+            continue
+        if chain is None:
+            continue
+        exp_dt = dt.datetime.combine(exp, dt.time(15, 0), tzinfo=BJ)
+        minutes = (exp_dt - now).total_seconds() / 60
+        if minutes < ROLL_DAYS * 1440:
+            continue
+        os.makedirs(os.path.join(DATA, "chains"), exist_ok=True)
+        chain.to_csv(os.path.join(DATA, "chains", f"{now:%Y%m%d}_{kind}{y % 100:02d}{m:02d}.csv"), index=False)
+        res = term_variance(chain, minutes, RISK_FREE)
+        if res is None:
+            notes.append(f"{underlying}{y % 100:02d}{m:02d} 有效报价不足")
+            continue
+        terms.append((f"{y % 100:02d}{m:02d}", res, chain["source"].iloc[0]))
+        if len(terms) == 2:
+            break
+    if not terms:
+        return None, info
+    near = terms[0][1]
+    nxt = terms[1][1] if len(terms) > 1 else None
+    vix = vix_from_terms(near, nxt)
+    info = {
+        "near": f"{underlying}-{terms[0][0]}", "near_days": round(near.minutes / 1440, 2), "near_n": near.n_strikes,
+        "near_F": round(near.F, 2), "source": terms[0][2],
+        "next": f"{underlying}-{terms[1][0]}" if nxt else "",
+        "next_days": round(nxt.minutes / 1440, 2) if nxt else None,
+        "next_n": nxt.n_strikes if nxt else None,
+    }
+    return round(vix, 2), info
 
 
 _OFFICIAL_CACHE = {}
@@ -197,6 +356,8 @@ CHART_TPL = """<!DOCTYPE html>
   --border: rgba(23, 23, 23, 0.12);
   --series-1: #02743B;
   --series-2: #85FABF;
+  --series-3: #05994F;
+  --series-4: #2563EB;
   --font: "SF Pro Text", "PingFang SC", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -210,6 +371,8 @@ CHART_TPL = """<!DOCTYPE html>
     --border: rgba(229, 229, 229, 0.12);
     --series-1: #32F08C;
     --series-2: #02743B;
+    --series-3: #0AB861;
+    --series-4: #64B4FF;
   }
 }
 * { box-sizing: border-box; }
@@ -236,6 +399,8 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; }
 .s1 { background: var(--series-1); }
 .s2 { background: var(--series-2); }
+.s3 { background: var(--series-3); }
+.s4 { background: var(--series-4); }
 .chartWrap { position: relative; margin-top: 16px; }
 .chartWrap svg { display: block; width: 100%; height: auto; }
 .grid { stroke: var(--border); stroke-width: 1; opacity: .55; }
@@ -243,13 +408,19 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .line.s1 { stroke: var(--series-1); }
 .line.s2 { stroke: var(--series-2); }
+.line.s3 { stroke: var(--series-3); }
+.line.s4 { stroke: var(--series-4); }
 .pt { stroke: var(--surface); stroke-width: 1.5; }
 .pt.s1 { fill: var(--series-1); }
 .pt.s2 { fill: var(--series-2); }
+.pt.s3 { fill: var(--series-3); }
+.pt.s4 { fill: var(--series-4); }
 .cross { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; pointer-events: none; }
 .hoverDot { stroke: var(--surface); stroke-width: 2; opacity: 0; pointer-events: none; }
 .hoverDot.s1 { fill: var(--series-1); }
 .hoverDot.s2 { fill: var(--series-2); }
+.hoverDot.s3 { fill: var(--series-3); }
+.hoverDot.s4 { fill: var(--series-4); }
 .tip {
   position: absolute;
   z-index: 2;
@@ -276,6 +447,8 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
   <div class="legend">
     <span><i class="dot s1"></i>中证1000 VIX</span>
     <span><i class="dot s2"></i>沪深300 VIX</span>
+    <span><i class="dot s3"></i>创业板ETF VIX</span>
+    <span><i class="dot s4"></i>科创50ETF VIX</span>
   </div>
   <div class="chartWrap">
     <svg viewBox="0 0 720 320" role="img" aria-label="__TITLE__">
@@ -286,11 +459,15 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       <line class="cross" x1="0" y1="24" x2="0" y2="256"/>
       <circle class="hoverDot s1" r="4.5" cx="0" cy="0"/>
       <circle class="hoverDot s2" r="4.5" cx="0" cy="0"/>
+      <circle class="hoverDot s3" r="4.5" cx="0" cy="0"/>
+      <circle class="hoverDot s4" r="4.5" cx="0" cy="0"/>
     </svg>
     <div class="tip" hidden>
       <div class="tipDate"></div>
       <div class="tipRow"><i class="dot s1"></i><span>中证1000</span><b class="v1">—</b></div>
       <div class="tipRow"><i class="dot s2"></i><span>沪深300</span><b class="v2">—</b></div>
+      <div class="tipRow"><i class="dot s3"></i><span>创业板ETF</span><b class="v3">—</b></div>
+      <div class="tipRow"><i class="dot s4"></i><span>科创50ETF</span><b class="v4">—</b></div>
     </div>
   </div>
 </main>
@@ -302,15 +479,21 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
   const cross = svg.querySelector('.cross');
   const d1 = svg.querySelector('.hoverDot.s1');
   const d2 = svg.querySelector('.hoverDot.s2');
+  const d3 = svg.querySelector('.hoverDot.s3');
+  const d4 = svg.querySelector('.hoverDot.s4');
   const tip = wrap.querySelector('.tip');
   const tipDate = tip.querySelector('.tipDate');
   const v1 = tip.querySelector('.v1');
   const v2 = tip.querySelector('.v2');
+  const v3 = tip.querySelector('.v3');
+  const v4 = tip.querySelector('.v4');
 
   const hide = () => {
     cross.style.opacity = 0;
     d1.style.opacity = 0;
     d2.style.opacity = 0;
+    d3.style.opacity = 0;
+    d4.style.opacity = 0;
     tip.hidden = true;
   };
 
@@ -337,11 +520,26 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       d2.setAttribute('cy', p.y2);
       d2.style.opacity = 1;
     }
+    if (p.y3 === null) { d3.style.opacity = 0; } else {
+      d3.setAttribute('cx', p.x);
+      d3.setAttribute('cy', p.y3);
+      d3.style.opacity = 1;
+    }
+    if (p.y4 === null) { d4.style.opacity = 0; } else {
+      d4.setAttribute('cx', p.x);
+      d4.setAttribute('cy', p.y4);
+      d4.style.opacity = 1;
+    }
     tipDate.textContent = p.date;
     v1.textContent = p.v1 === null ? '—' : p.v1.toFixed(2);
     v2.textContent = p.v2 === null ? '—' : p.v2.toFixed(2);
+    v3.textContent = p.v3 === null ? '—' : p.v3.toFixed(2);
+    v4.textContent = p.v4 === null ? '—' : p.v4.toFixed(2);
     tip.style.left = Math.max(12, Math.min(88, p.x / 720 * 100)) + '%';
-    const top = Math.min(p.y1 === null ? 320 : p.y1, p.y2 === null ? 320 : p.y2);
+    const top = Math.min(
+      p.y1 === null ? 320 : p.y1, p.y2 === null ? 320 : p.y2,
+      p.y3 === null ? 320 : p.y3, p.y4 === null ? 320 : p.y4
+    );
     tip.style.top = top / 320 * 100 + '%';
     tip.hidden = false;
   });
@@ -359,18 +557,18 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股恐慌指数 VIX
     if "vix_csi1000" not in df.columns or "vix_csi300" not in df.columns:
         return False
     rows = []
+    cols = [("vix_csi1000", 1), ("vix_csi300", 2), ("vix_cyb", 3), ("vix_kcb", 4)]
     for _, r in df.iterrows():
-        d = str(r["date"])
-        v1 = float(r["vix_csi1000"]) if pd.notna(r["vix_csi1000"]) else None
-        v2 = float(r["vix_csi300"]) if pd.notna(r["vix_csi300"]) else None
-        if v1 is None and v2 is None:
+        vals = [float(r[c]) if c in df.columns and pd.notna(r[c]) else None for c in
+                ("vix_csi1000", "vix_csi300", "vix_cyb", "vix_kcb")]
+        if all(v is None for v in vals):
             continue
-        rows.append((d, v1, v2))
+        rows.append((str(r["date"]), *vals))
     if not rows:
         return False
 
     n = len(rows)
-    vals = [v for _, a, b in rows for v in (a, b) if v is not None]
+    vals = [v for row in rows for v in row[1:] if v is not None]
     lo = max(0, math.floor((min(vals) - 2) / 10) * 10)
     hi = math.ceil((max(vals) + 2) / 10) * 10
     L, R, T, B = 48, 690, 24, 256
@@ -394,7 +592,7 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股恐慌指数 VIX
 
     # 折线按连续有值的段拆开，缺失值处留空而不是连直线
     series = []
-    for key, pos in ((1, "s1"), (2, "s2")):
+    for key, pos in ((1, "s1"), (2, "s2"), (3, "s3"), (4, "s4")):
         pts, dots = [], []
         for i, row in enumerate(rows):
             v = row[key]
@@ -411,17 +609,18 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股恐慌指数 VIX
 
     points = [{
         "date": row[0], "label": row[0][5:], "x": sx(i),
-        "v1": row[1], "v2": row[2],
+        "v1": row[1], "v2": row[2], "v3": row[3], "v4": row[4],
         "y1": sy(row[1]) if row[1] is not None else None,
         "y2": sy(row[2]) if row[2] is not None else None,
+        "y3": sy(row[3]) if row[3] is not None else None,
+        "y4": sy(row[4]) if row[4] is not None else None,
     } for i, row in enumerate(rows)]
 
     last = rows[-1]
     latest = f"最新 {last[0]}"
-    if last[1] is not None:
-        latest += f" · 中证1000 {last[1]:.2f}"
-    if last[2] is not None:
-        latest += f" · 沪深300 {last[2]:.2f}"
+    for (name, _), v in zip(cols, last[1:]):
+        if v is not None:
+            latest += f" · {name.replace('vix_', '').upper()} {v:.2f}"
     latest += f" · 共 {n} 个交易日"
 
     html = (CHART_TPL
@@ -448,6 +647,16 @@ def main():
             v, info = compute_index(product, now, notes)
         except Exception:  # noqa
             notes.append(f"{product} 计算出错: {traceback.format_exc(limit=1)}")
+            v, info = None, {}
+        row[label] = v
+        for k, val in info.items():
+            row[f"{label}_{k}"] = val
+
+    for kind, underlying, label in ETF_INDEXES:
+        try:
+            v, info = compute_etf_index(kind, underlying, now, notes)
+        except Exception:  # noqa
+            notes.append(f"{underlying} 计算出错: {traceback.format_exc(limit=1)}")
             v, info = None, {}
         row[label] = v
         for k, val in info.items():

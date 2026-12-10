@@ -14,6 +14,8 @@
   --border: rgba(23, 23, 23, 0.12);
   --series-1: #02743B;
   --series-2: #85FABF;
+  --series-3: #05994F;
+  --series-4: #2563EB;
   --font: "SF Pro Text", "PingFang SC", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -27,6 +29,8 @@
     --border: rgba(229, 229, 229, 0.12);
     --series-1: #32F08C;
     --series-2: #02743B;
+    --series-3: #0AB861;
+    --series-4: #64B4FF;
   }
 }
 * { box-sizing: border-box; }
@@ -53,6 +57,8 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; }
 .s1 { background: var(--series-1); }
 .s2 { background: var(--series-2); }
+.s3 { background: var(--series-3); }
+.s4 { background: var(--series-4); }
 .chartWrap { position: relative; margin-top: 16px; }
 .chartWrap svg { display: block; width: 100%; height: auto; }
 .grid { stroke: var(--border); stroke-width: 1; opacity: .55; }
@@ -60,13 +66,19 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .line.s1 { stroke: var(--series-1); }
 .line.s2 { stroke: var(--series-2); }
+.line.s3 { stroke: var(--series-3); }
+.line.s4 { stroke: var(--series-4); }
 .pt { stroke: var(--surface); stroke-width: 1.5; }
 .pt.s1 { fill: var(--series-1); }
 .pt.s2 { fill: var(--series-2); }
+.pt.s3 { fill: var(--series-3); }
+.pt.s4 { fill: var(--series-4); }
 .cross { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; pointer-events: none; }
 .hoverDot { stroke: var(--surface); stroke-width: 2; opacity: 0; pointer-events: none; }
 .hoverDot.s1 { fill: var(--series-1); }
 .hoverDot.s2 { fill: var(--series-2); }
+.hoverDot.s3 { fill: var(--series-3); }
+.hoverDot.s4 { fill: var(--series-4); }
 .tip {
   position: absolute;
   z-index: 2;
@@ -89,45 +101,57 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 <body>
 <main class="card">
   <h1>A股恐慌指数 VIX 走势</h1>
-  <p class="latest">最新 2026-12-10 · 中证1000 37.92 · 沪深300 19.55 · 共 30 个交易日</p>
+  <p class="latest">最新 2026-12-10 · CSI1000 36.98 · CSI300 19.31 · CYB 42.64 · KCB 52.30 · 共 30 个交易日</p>
   <div class="legend">
     <span><i class="dot s1"></i>中证1000 VIX</span>
     <span><i class="dot s2"></i>沪深300 VIX</span>
+    <span><i class="dot s3"></i>创业板ETF VIX</span>
+    <span><i class="dot s4"></i>科创50ETF VIX</span>
   </div>
   <div class="chartWrap">
     <svg viewBox="0 0 720 320" role="img" aria-label="A股恐慌指数 VIX 走势">
-      <line class="grid" x1="48" y1="256.0" x2="690" y2="256.0"/><line class="grid" x1="48" y1="198.0" x2="690" y2="198.0"/><line class="grid" x1="48" y1="140.0" x2="690" y2="140.0"/><line class="grid" x1="48" y1="82.0" x2="690" y2="82.0"/><line class="grid" x1="48" y1="24.0" x2="690" y2="24.0"/>
-      <text class="tick" x="40" y="260.0" text-anchor="end">10</text><text class="tick" x="40" y="202.0" text-anchor="end">20</text><text class="tick" x="40" y="144.0" text-anchor="end">30</text><text class="tick" x="40" y="86.0" text-anchor="end">40</text><text class="tick" x="40" y="28.0" text-anchor="end">50</text>
+      <line class="grid" x1="48" y1="256.0" x2="690" y2="256.0"/><line class="grid" x1="48" y1="209.6" x2="690" y2="209.6"/><line class="grid" x1="48" y1="163.2" x2="690" y2="163.2"/><line class="grid" x1="48" y1="116.8" x2="690" y2="116.8"/><line class="grid" x1="48" y1="70.4" x2="690" y2="70.4"/><line class="grid" x1="48" y1="24.0" x2="690" y2="24.0"/>
+      <text class="tick" x="40" y="260.0" text-anchor="end">10</text><text class="tick" x="40" y="213.6" text-anchor="end">20</text><text class="tick" x="40" y="167.2" text-anchor="end">30</text><text class="tick" x="40" y="120.8" text-anchor="end">40</text><text class="tick" x="40" y="74.4" text-anchor="end">50</text><text class="tick" x="40" y="28.0" text-anchor="end">60</text>
       <text class="tick" x="48" y="276" text-anchor="start">10-23</text><text class="tick" x="180.8" y="276" text-anchor="middle">11-03</text><text class="tick" x="313.7" y="276" text-anchor="middle">11-13</text><text class="tick" x="424.3" y="276" text-anchor="middle">11-21</text><text class="tick" x="557.2" y="276" text-anchor="middle">12-01</text><text class="tick" x="690" y="276" text-anchor="end">12-10</text>
-      <polyline class="line s1" points="48.0,141.5 70.1,130.8 92.3,123.2 114.4,125.9 136.6,116.7 158.7,109.1 180.8,92.9 203.0,105.8 225.1,116.3 247.2,101.4 269.4,130.1 291.5,142.8 313.7,135.8 335.8,118.4 357.9,114.4 380.1,105.3 402.2,102.6 424.3,95.3 446.5,78.3 468.6,97.8 490.8,82.4 512.9,80.4 535.0,67.8 557.2,101.5 579.3,111.2 601.4,118.1 623.6,96.7 645.7,84.7 667.9,98.6 690.0,94.1"/><circle class="pt s1" cx="48.0" cy="141.5" r="2.2"/><circle class="pt s1" cx="70.1" cy="130.8" r="2.2"/><circle class="pt s1" cx="92.3" cy="123.2" r="2.2"/><circle class="pt s1" cx="114.4" cy="125.9" r="2.2"/><circle class="pt s1" cx="136.6" cy="116.7" r="2.2"/><circle class="pt s1" cx="158.7" cy="109.1" r="2.2"/><circle class="pt s1" cx="180.8" cy="92.9" r="2.2"/><circle class="pt s1" cx="203.0" cy="105.8" r="2.2"/><circle class="pt s1" cx="225.1" cy="116.3" r="2.2"/><circle class="pt s1" cx="247.2" cy="101.4" r="2.2"/><circle class="pt s1" cx="269.4" cy="130.1" r="2.2"/><circle class="pt s1" cx="291.5" cy="142.8" r="2.2"/><circle class="pt s1" cx="313.7" cy="135.8" r="2.2"/><circle class="pt s1" cx="335.8" cy="118.4" r="2.2"/><circle class="pt s1" cx="357.9" cy="114.4" r="2.2"/><circle class="pt s1" cx="380.1" cy="105.3" r="2.2"/><circle class="pt s1" cx="402.2" cy="102.6" r="2.2"/><circle class="pt s1" cx="424.3" cy="95.3" r="2.2"/><circle class="pt s1" cx="446.5" cy="78.3" r="2.2"/><circle class="pt s1" cx="468.6" cy="97.8" r="2.2"/><circle class="pt s1" cx="490.8" cy="82.4" r="2.2"/><circle class="pt s1" cx="512.9" cy="80.4" r="2.2"/><circle class="pt s1" cx="535.0" cy="67.8" r="2.2"/><circle class="pt s1" cx="557.2" cy="101.5" r="2.2"/><circle class="pt s1" cx="579.3" cy="111.2" r="2.2"/><circle class="pt s1" cx="601.4" cy="118.1" r="2.2"/><circle class="pt s1" cx="623.6" cy="96.7" r="2.2"/><circle class="pt s1" cx="645.7" cy="84.7" r="2.2"/><circle class="pt s1" cx="667.9" cy="98.6" r="2.2"/><circle class="pt s1" cx="690.0" cy="94.1" r="2.2"/><polyline class="line s2" points="48.0,193.9 70.1,189.6 92.3,187.2 114.4,191.5 136.6,190.6 158.7,186.5 180.8,182.3 203.0,190.6 225.1,195.0 247.2,183.2 269.4,201.2 291.5,205.4 313.7,206.3 335.8,202.2 357.9,198.9 380.1,198.8 402.2,196.3 424.3,191.3 446.5,193.5 468.6,201.4 490.8,195.2 512.9,193.6 535.0,170.1 557.2,189.2 579.3,199.8 601.4,202.1 623.6,197.8 645.7,196.1 667.9,199.4 690.0,200.6"/><circle class="pt s2" cx="48.0" cy="193.9" r="2.2"/><circle class="pt s2" cx="70.1" cy="189.6" r="2.2"/><circle class="pt s2" cx="92.3" cy="187.2" r="2.2"/><circle class="pt s2" cx="114.4" cy="191.5" r="2.2"/><circle class="pt s2" cx="136.6" cy="190.6" r="2.2"/><circle class="pt s2" cx="158.7" cy="186.5" r="2.2"/><circle class="pt s2" cx="180.8" cy="182.3" r="2.2"/><circle class="pt s2" cx="203.0" cy="190.6" r="2.2"/><circle class="pt s2" cx="225.1" cy="195.0" r="2.2"/><circle class="pt s2" cx="247.2" cy="183.2" r="2.2"/><circle class="pt s2" cx="269.4" cy="201.2" r="2.2"/><circle class="pt s2" cx="291.5" cy="205.4" r="2.2"/><circle class="pt s2" cx="313.7" cy="206.3" r="2.2"/><circle class="pt s2" cx="335.8" cy="202.2" r="2.2"/><circle class="pt s2" cx="357.9" cy="198.9" r="2.2"/><circle class="pt s2" cx="380.1" cy="198.8" r="2.2"/><circle class="pt s2" cx="402.2" cy="196.3" r="2.2"/><circle class="pt s2" cx="424.3" cy="191.3" r="2.2"/><circle class="pt s2" cx="446.5" cy="193.5" r="2.2"/><circle class="pt s2" cx="468.6" cy="201.4" r="2.2"/><circle class="pt s2" cx="490.8" cy="195.2" r="2.2"/><circle class="pt s2" cx="512.9" cy="193.6" r="2.2"/><circle class="pt s2" cx="535.0" cy="170.1" r="2.2"/><circle class="pt s2" cx="557.2" cy="189.2" r="2.2"/><circle class="pt s2" cx="579.3" cy="199.8" r="2.2"/><circle class="pt s2" cx="601.4" cy="202.1" r="2.2"/><circle class="pt s2" cx="623.6" cy="197.8" r="2.2"/><circle class="pt s2" cx="645.7" cy="196.1" r="2.2"/><circle class="pt s2" cx="667.9" cy="199.4" r="2.2"/><circle class="pt s2" cx="690.0" cy="200.6" r="2.2"/>
+      <polyline class="line s1" points="48.0,164.4 70.1,155.8 92.3,149.7 114.4,151.9 136.6,144.6 158.7,138.5 180.8,125.5 203.0,135.8 225.1,144.2 247.2,132.3 269.4,155.3 291.5,165.4 313.7,159.9 335.8,145.9 357.9,142.7 380.1,135.4 402.2,133.3 424.3,127.5 446.5,113.8 468.6,129.4 490.8,117.1 512.9,115.5 535.0,105.5 557.2,132.4 579.3,140.1 601.4,145.7 623.6,128.6 645.7,118.9 667.9,130.1 690.0,130.8"/><circle class="pt s1" cx="48.0" cy="164.4" r="2.2"/><circle class="pt s1" cx="70.1" cy="155.8" r="2.2"/><circle class="pt s1" cx="92.3" cy="149.7" r="2.2"/><circle class="pt s1" cx="114.4" cy="151.9" r="2.2"/><circle class="pt s1" cx="136.6" cy="144.6" r="2.2"/><circle class="pt s1" cx="158.7" cy="138.5" r="2.2"/><circle class="pt s1" cx="180.8" cy="125.5" r="2.2"/><circle class="pt s1" cx="203.0" cy="135.8" r="2.2"/><circle class="pt s1" cx="225.1" cy="144.2" r="2.2"/><circle class="pt s1" cx="247.2" cy="132.3" r="2.2"/><circle class="pt s1" cx="269.4" cy="155.3" r="2.2"/><circle class="pt s1" cx="291.5" cy="165.4" r="2.2"/><circle class="pt s1" cx="313.7" cy="159.9" r="2.2"/><circle class="pt s1" cx="335.8" cy="145.9" r="2.2"/><circle class="pt s1" cx="357.9" cy="142.7" r="2.2"/><circle class="pt s1" cx="380.1" cy="135.4" r="2.2"/><circle class="pt s1" cx="402.2" cy="133.3" r="2.2"/><circle class="pt s1" cx="424.3" cy="127.5" r="2.2"/><circle class="pt s1" cx="446.5" cy="113.8" r="2.2"/><circle class="pt s1" cx="468.6" cy="129.4" r="2.2"/><circle class="pt s1" cx="490.8" cy="117.1" r="2.2"/><circle class="pt s1" cx="512.9" cy="115.5" r="2.2"/><circle class="pt s1" cx="535.0" cy="105.5" r="2.2"/><circle class="pt s1" cx="557.2" cy="132.4" r="2.2"/><circle class="pt s1" cx="579.3" cy="140.1" r="2.2"/><circle class="pt s1" cx="601.4" cy="145.7" r="2.2"/><circle class="pt s1" cx="623.6" cy="128.6" r="2.2"/><circle class="pt s1" cx="645.7" cy="118.9" r="2.2"/><circle class="pt s1" cx="667.9" cy="130.1" r="2.2"/><circle class="pt s1" cx="690.0" cy="130.8" r="2.2"/><polyline class="line s2" points="48.0,206.4 70.1,202.9 92.3,200.9 114.4,204.4 136.6,203.7 158.7,200.4 180.8,197.0 203.0,203.7 225.1,207.2 247.2,197.7 269.4,212.2 291.5,215.5 313.7,216.2 335.8,212.9 357.9,210.3 380.1,210.2 402.2,208.2 424.3,204.3 446.5,206.0 468.6,212.3 490.8,207.4 512.9,206.1 535.0,187.3 557.2,202.6 579.3,211.0 601.4,212.8 623.6,209.4 645.7,208.1 667.9,210.8 690.0,212.8"/><circle class="pt s2" cx="48.0" cy="206.4" r="2.2"/><circle class="pt s2" cx="70.1" cy="202.9" r="2.2"/><circle class="pt s2" cx="92.3" cy="200.9" r="2.2"/><circle class="pt s2" cx="114.4" cy="204.4" r="2.2"/><circle class="pt s2" cx="136.6" cy="203.7" r="2.2"/><circle class="pt s2" cx="158.7" cy="200.4" r="2.2"/><circle class="pt s2" cx="180.8" cy="197.0" r="2.2"/><circle class="pt s2" cx="203.0" cy="203.7" r="2.2"/><circle class="pt s2" cx="225.1" cy="207.2" r="2.2"/><circle class="pt s2" cx="247.2" cy="197.7" r="2.2"/><circle class="pt s2" cx="269.4" cy="212.2" r="2.2"/><circle class="pt s2" cx="291.5" cy="215.5" r="2.2"/><circle class="pt s2" cx="313.7" cy="216.2" r="2.2"/><circle class="pt s2" cx="335.8" cy="212.9" r="2.2"/><circle class="pt s2" cx="357.9" cy="210.3" r="2.2"/><circle class="pt s2" cx="380.1" cy="210.2" r="2.2"/><circle class="pt s2" cx="402.2" cy="208.2" r="2.2"/><circle class="pt s2" cx="424.3" cy="204.3" r="2.2"/><circle class="pt s2" cx="446.5" cy="206.0" r="2.2"/><circle class="pt s2" cx="468.6" cy="212.3" r="2.2"/><circle class="pt s2" cx="490.8" cy="207.4" r="2.2"/><circle class="pt s2" cx="512.9" cy="206.1" r="2.2"/><circle class="pt s2" cx="535.0" cy="187.3" r="2.2"/><circle class="pt s2" cx="557.2" cy="202.6" r="2.2"/><circle class="pt s2" cx="579.3" cy="211.0" r="2.2"/><circle class="pt s2" cx="601.4" cy="212.8" r="2.2"/><circle class="pt s2" cx="623.6" cy="209.4" r="2.2"/><circle class="pt s2" cx="645.7" cy="208.1" r="2.2"/><circle class="pt s2" cx="667.9" cy="210.8" r="2.2"/><circle class="pt s2" cx="690.0" cy="212.8" r="2.2"/><polyline class="line s3" points="557.2,109.7 579.3,116.5 601.4,120.4 623.6,100.5 645.7,102.7 667.9,102.0 690.0,104.6"/><circle class="pt s3" cx="557.2" cy="109.7" r="2.2"/><circle class="pt s3" cx="579.3" cy="116.5" r="2.2"/><circle class="pt s3" cx="601.4" cy="120.4" r="2.2"/><circle class="pt s3" cx="623.6" cy="100.5" r="2.2"/><circle class="pt s3" cx="645.7" cy="102.7" r="2.2"/><circle class="pt s3" cx="667.9" cy="102.0" r="2.2"/><circle class="pt s3" cx="690.0" cy="104.6" r="2.2"/><polyline class="line s4" points="557.2,54.3 579.3,59.5 601.4,65.2 623.6,51.9 645.7,59.4 667.9,60.2 690.0,59.7"/><circle class="pt s4" cx="557.2" cy="54.3" r="2.2"/><circle class="pt s4" cx="579.3" cy="59.5" r="2.2"/><circle class="pt s4" cx="601.4" cy="65.2" r="2.2"/><circle class="pt s4" cx="623.6" cy="51.9" r="2.2"/><circle class="pt s4" cx="645.7" cy="59.4" r="2.2"/><circle class="pt s4" cx="667.9" cy="60.2" r="2.2"/><circle class="pt s4" cx="690.0" cy="59.7" r="2.2"/>
       <line class="cross" x1="0" y1="24" x2="0" y2="256"/>
       <circle class="hoverDot s1" r="4.5" cx="0" cy="0"/>
       <circle class="hoverDot s2" r="4.5" cx="0" cy="0"/>
+      <circle class="hoverDot s3" r="4.5" cx="0" cy="0"/>
+      <circle class="hoverDot s4" r="4.5" cx="0" cy="0"/>
     </svg>
     <div class="tip" hidden>
       <div class="tipDate"></div>
       <div class="tipRow"><i class="dot s1"></i><span>中证1000</span><b class="v1">—</b></div>
       <div class="tipRow"><i class="dot s2"></i><span>沪深300</span><b class="v2">—</b></div>
+      <div class="tipRow"><i class="dot s3"></i><span>创业板ETF</span><b class="v3">—</b></div>
+      <div class="tipRow"><i class="dot s4"></i><span>科创50ETF</span><b class="v4">—</b></div>
     </div>
   </div>
 </main>
 <script>
 (() => {
-  const P = [{"date": "2026-10-23", "label": "10-23", "x": 48.0, "v1": 29.74, "v2": 20.7, "y1": 141.5, "y2": 193.9}, {"date": "2026-10-26", "label": "10-26", "x": 70.1, "v1": 31.59, "v2": 21.44, "y1": 130.8, "y2": 189.6}, {"date": "2026-10-27", "label": "10-27", "x": 92.3, "v1": 32.9, "v2": 21.87, "y1": 123.2, "y2": 187.2}, {"date": "2026-10-28", "label": "10-28", "x": 114.4, "v1": 32.43, "v2": 21.12, "y1": 125.9, "y2": 191.5}, {"date": "2026-10-29", "label": "10-29", "x": 136.6, "v1": 34.01, "v2": 21.27, "y1": 116.7, "y2": 190.6}, {"date": "2026-10-30", "label": "10-30", "x": 158.7, "v1": 35.33, "v2": 21.99, "y1": 109.1, "y2": 186.5}, {"date": "2026-11-03", "label": "11-03", "x": 180.8, "v1": 38.12, "v2": 22.71, "y1": 92.9, "y2": 182.3}, {"date": "2026-11-04", "label": "11-04", "x": 203.0, "v1": 35.9, "v2": 21.27, "y1": 105.8, "y2": 190.6}, {"date": "2026-11-05", "label": "11-05", "x": 225.1, "v1": 34.09, "v2": 20.52, "y1": 116.3, "y2": 195.0}, {"date": "2026-11-06", "label": "11-06", "x": 247.2, "v1": 36.66, "v2": 22.56, "y1": 101.4, "y2": 183.2}, {"date": "2026-11-10", "label": "11-10", "x": 269.4, "v1": 31.71, "v2": 19.45, "y1": 130.1, "y2": 201.2}, {"date": "2026-11-11", "label": "11-11", "x": 291.5, "v1": 29.52, "v2": 18.73, "y1": 142.8, "y2": 205.4}, {"date": "2026-11-13", "label": "11-13", "x": 313.7, "v1": 30.72, "v2": 18.57, "y1": 135.8, "y2": 206.3}, {"date": "2026-11-17", "label": "11-17", "x": 335.8, "v1": 33.72, "v2": 19.28, "y1": 118.4, "y2": 202.2}, {"date": "2026-11-18", "label": "11-18", "x": 357.9, "v1": 34.42, "v2": 19.84, "y1": 114.4, "y2": 198.9}, {"date": "2026-11-19", "label": "11-19", "x": 380.1, "v1": 35.99, "v2": 19.86, "y1": 105.3, "y2": 198.8}, {"date": "2026-11-20", "label": "11-20", "x": 402.2, "v1": 36.45, "v2": 20.3, "y1": 102.6, "y2": 196.3}, {"date": "2026-11-21", "label": "11-21", "x": 424.3, "v1": 37.7, "v2": 21.15, "y1": 95.3, "y2": 191.3}, {"date": "2026-11-24", "label": "11-24", "x": 446.5, "v1": 40.64, "v2": 20.78, "y1": 78.3, "y2": 193.5}, {"date": "2026-11-25", "label": "11-25", "x": 468.6, "v1": 37.28, "v2": 19.42, "y1": 97.8, "y2": 201.4}, {"date": "2026-11-26", "label": "11-26", "x": 490.8, "v1": 39.93, "v2": 20.48, "y1": 82.4, "y2": 195.2}, {"date": "2026-11-27", "label": "11-27", "x": 512.9, "v1": 40.27, "v2": 20.75, "y1": 80.4, "y2": 193.6}, {"date": "2026-11-28", "label": "11-28", "x": 535.0, "v1": 42.44, "v2": 24.81, "y1": 67.8, "y2": 170.1}, {"date": "2026-12-01", "label": "12-01", "x": 557.2, "v1": 36.63, "v2": 21.51, "y1": 101.5, "y2": 189.2}, {"date": "2026-12-02", "label": "12-02", "x": 579.3, "v1": 34.97, "v2": 19.69, "y1": 111.2, "y2": 199.8}, {"date": "2026-12-03", "label": "12-03", "x": 601.4, "v1": 33.78, "v2": 19.3, "y1": 118.1, "y2": 202.1}, {"date": "2026-12-05", "label": "12-05", "x": 623.6, "v1": 37.46, "v2": 20.04, "y1": 96.7, "y2": 197.8}, {"date": "2026-12-08", "label": "12-08", "x": 645.7, "v1": 39.54, "v2": 20.33, "y1": 84.7, "y2": 196.1}, {"date": "2026-12-09", "label": "12-09", "x": 667.9, "v1": 37.13, "v2": 19.75, "y1": 98.6, "y2": 199.4}, {"date": "2026-12-10", "label": "12-10", "x": 690.0, "v1": 37.92, "v2": 19.55, "y1": 94.1, "y2": 200.6}];
+  const P = [{"date": "2026-10-23", "label": "10-23", "x": 48.0, "v1": 29.74, "v2": 20.7, "v3": null, "v4": null, "y1": 164.4, "y2": 206.4, "y3": null, "y4": null}, {"date": "2026-10-26", "label": "10-26", "x": 70.1, "v1": 31.59, "v2": 21.44, "v3": null, "v4": null, "y1": 155.8, "y2": 202.9, "y3": null, "y4": null}, {"date": "2026-10-27", "label": "10-27", "x": 92.3, "v1": 32.9, "v2": 21.87, "v3": null, "v4": null, "y1": 149.7, "y2": 200.9, "y3": null, "y4": null}, {"date": "2026-10-28", "label": "10-28", "x": 114.4, "v1": 32.43, "v2": 21.12, "v3": null, "v4": null, "y1": 151.9, "y2": 204.4, "y3": null, "y4": null}, {"date": "2026-10-29", "label": "10-29", "x": 136.6, "v1": 34.01, "v2": 21.27, "v3": null, "v4": null, "y1": 144.6, "y2": 203.7, "y3": null, "y4": null}, {"date": "2026-10-30", "label": "10-30", "x": 158.7, "v1": 35.33, "v2": 21.99, "v3": null, "v4": null, "y1": 138.5, "y2": 200.4, "y3": null, "y4": null}, {"date": "2026-11-03", "label": "11-03", "x": 180.8, "v1": 38.12, "v2": 22.71, "v3": null, "v4": null, "y1": 125.5, "y2": 197.0, "y3": null, "y4": null}, {"date": "2026-11-04", "label": "11-04", "x": 203.0, "v1": 35.9, "v2": 21.27, "v3": null, "v4": null, "y1": 135.8, "y2": 203.7, "y3": null, "y4": null}, {"date": "2026-11-05", "label": "11-05", "x": 225.1, "v1": 34.09, "v2": 20.52, "v3": null, "v4": null, "y1": 144.2, "y2": 207.2, "y3": null, "y4": null}, {"date": "2026-11-06", "label": "11-06", "x": 247.2, "v1": 36.66, "v2": 22.56, "v3": null, "v4": null, "y1": 132.3, "y2": 197.7, "y3": null, "y4": null}, {"date": "2026-11-10", "label": "11-10", "x": 269.4, "v1": 31.71, "v2": 19.45, "v3": null, "v4": null, "y1": 155.3, "y2": 212.2, "y3": null, "y4": null}, {"date": "2026-11-11", "label": "11-11", "x": 291.5, "v1": 29.52, "v2": 18.73, "v3": null, "v4": null, "y1": 165.4, "y2": 215.5, "y3": null, "y4": null}, {"date": "2026-11-13", "label": "11-13", "x": 313.7, "v1": 30.72, "v2": 18.57, "v3": null, "v4": null, "y1": 159.9, "y2": 216.2, "y3": null, "y4": null}, {"date": "2026-11-17", "label": "11-17", "x": 335.8, "v1": 33.72, "v2": 19.28, "v3": null, "v4": null, "y1": 145.9, "y2": 212.9, "y3": null, "y4": null}, {"date": "2026-11-18", "label": "11-18", "x": 357.9, "v1": 34.42, "v2": 19.84, "v3": null, "v4": null, "y1": 142.7, "y2": 210.3, "y3": null, "y4": null}, {"date": "2026-11-19", "label": "11-19", "x": 380.1, "v1": 35.99, "v2": 19.86, "v3": null, "v4": null, "y1": 135.4, "y2": 210.2, "y3": null, "y4": null}, {"date": "2026-11-20", "label": "11-20", "x": 402.2, "v1": 36.45, "v2": 20.3, "v3": null, "v4": null, "y1": 133.3, "y2": 208.2, "y3": null, "y4": null}, {"date": "2026-11-21", "label": "11-21", "x": 424.3, "v1": 37.7, "v2": 21.15, "v3": null, "v4": null, "y1": 127.5, "y2": 204.3, "y3": null, "y4": null}, {"date": "2026-11-24", "label": "11-24", "x": 446.5, "v1": 40.64, "v2": 20.78, "v3": null, "v4": null, "y1": 113.8, "y2": 206.0, "y3": null, "y4": null}, {"date": "2026-11-25", "label": "11-25", "x": 468.6, "v1": 37.28, "v2": 19.42, "v3": null, "v4": null, "y1": 129.4, "y2": 212.3, "y3": null, "y4": null}, {"date": "2026-11-26", "label": "11-26", "x": 490.8, "v1": 39.93, "v2": 20.48, "v3": null, "v4": null, "y1": 117.1, "y2": 207.4, "y3": null, "y4": null}, {"date": "2026-11-27", "label": "11-27", "x": 512.9, "v1": 40.27, "v2": 20.75, "v3": null, "v4": null, "y1": 115.5, "y2": 206.1, "y3": null, "y4": null}, {"date": "2026-11-28", "label": "11-28", "x": 535.0, "v1": 42.44, "v2": 24.81, "v3": null, "v4": null, "y1": 105.5, "y2": 187.3, "y3": null, "y4": null}, {"date": "2026-12-01", "label": "12-01", "x": 557.2, "v1": 36.63, "v2": 21.51, "v3": 41.53, "v4": 53.47, "y1": 132.4, "y2": 202.6, "y3": 109.7, "y4": 54.3}, {"date": "2026-12-02", "label": "12-02", "x": 579.3, "v1": 34.97, "v2": 19.69, "v3": 40.07, "v4": 52.35, "y1": 140.1, "y2": 211.0, "y3": 116.5, "y4": 59.5}, {"date": "2026-12-03", "label": "12-03", "x": 601.4, "v1": 33.78, "v2": 19.3, "v3": 39.22, "v4": 51.11, "y1": 145.7, "y2": 212.8, "y3": 120.4, "y4": 65.2}, {"date": "2026-12-05", "label": "12-05", "x": 623.6, "v1": 37.46, "v2": 20.04, "v3": 43.52, "v4": 53.99, "y1": 128.6, "y2": 209.4, "y3": 100.5, "y4": 51.9}, {"date": "2026-12-08", "label": "12-08", "x": 645.7, "v1": 39.54, "v2": 20.33, "v3": 43.03, "v4": 52.38, "y1": 118.9, "y2": 208.1, "y3": 102.7, "y4": 59.4}, {"date": "2026-12-09", "label": "12-09", "x": 667.9, "v1": 37.13, "v2": 19.75, "v3": 43.18, "v4": 52.2, "y1": 130.1, "y2": 210.8, "y3": 102.0, "y4": 60.2}, {"date": "2026-12-10", "label": "12-10", "x": 690.0, "v1": 36.98, "v2": 19.31, "v3": 42.64, "v4": 52.3, "y1": 130.8, "y2": 212.8, "y3": 104.6, "y4": 59.7}];
   const wrap = document.querySelector('.chartWrap');
   const svg = wrap.querySelector('svg');
   const cross = svg.querySelector('.cross');
   const d1 = svg.querySelector('.hoverDot.s1');
   const d2 = svg.querySelector('.hoverDot.s2');
+  const d3 = svg.querySelector('.hoverDot.s3');
+  const d4 = svg.querySelector('.hoverDot.s4');
   const tip = wrap.querySelector('.tip');
   const tipDate = tip.querySelector('.tipDate');
   const v1 = tip.querySelector('.v1');
   const v2 = tip.querySelector('.v2');
+  const v3 = tip.querySelector('.v3');
+  const v4 = tip.querySelector('.v4');
 
   const hide = () => {
     cross.style.opacity = 0;
     d1.style.opacity = 0;
     d2.style.opacity = 0;
+    d3.style.opacity = 0;
+    d4.style.opacity = 0;
     tip.hidden = true;
   };
 
@@ -154,11 +178,26 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       d2.setAttribute('cy', p.y2);
       d2.style.opacity = 1;
     }
+    if (p.y3 === null) { d3.style.opacity = 0; } else {
+      d3.setAttribute('cx', p.x);
+      d3.setAttribute('cy', p.y3);
+      d3.style.opacity = 1;
+    }
+    if (p.y4 === null) { d4.style.opacity = 0; } else {
+      d4.setAttribute('cx', p.x);
+      d4.setAttribute('cy', p.y4);
+      d4.style.opacity = 1;
+    }
     tipDate.textContent = p.date;
     v1.textContent = p.v1 === null ? '—' : p.v1.toFixed(2);
     v2.textContent = p.v2 === null ? '—' : p.v2.toFixed(2);
+    v3.textContent = p.v3 === null ? '—' : p.v3.toFixed(2);
+    v4.textContent = p.v4 === null ? '—' : p.v4.toFixed(2);
     tip.style.left = Math.max(12, Math.min(88, p.x / 720 * 100)) + '%';
-    const top = Math.min(p.y1 === null ? 320 : p.y1, p.y2 === null ? 320 : p.y2);
+    const top = Math.min(
+      p.y1 === null ? 320 : p.y1, p.y2 === null ? 320 : p.y2,
+      p.y3 === null ? 320 : p.y3, p.y4 === null ? 320 : p.y4
+    );
     tip.style.top = top / 320 * 100 + '%';
     tip.hidden = false;
   });
