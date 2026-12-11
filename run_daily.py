@@ -314,7 +314,7 @@ def compute_p_series(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _backfill_sentiment_p(p_df: pd.DataFrame):
-    """把历史 sentiment_p 回填进 a_share_vix.csv（每行取 ≤ 该日期的最后一个交易日值）。"""
+    """把历史 sentiment_p 回填进 a_share_vix.csv（每行精确匹配该交易日，不借用前值）。"""
     path = os.path.join(DATA, "a_share_vix.csv")
     if not os.path.exists(path):
         return
@@ -322,19 +322,10 @@ def _backfill_sentiment_p(p_df: pd.DataFrame):
     p = p_df.copy()
     p["date"] = pd.to_datetime(p["date"]).dt.strftime("%Y-%m-%d")
     p = p.sort_values("date")
-    plist = list(zip(p["date"], p["sentiment_p"], p["q_momentum"], p["q_downvol"]))
+    pmap = {d: (pv, qm, qd) for d, pv, qm, qd in
+            zip(p["date"], p["sentiment_p"], p["q_momentum"], p["q_downvol"])}
 
-    def lookup(d):
-        ds = str(d)
-        best = None
-        for pd_, pv, qm, qd in plist:
-            if pd_ <= ds:
-                best = (pv, qm, qd)
-            else:
-                break
-        return best
-
-    looked = df["date"].apply(lookup)
+    looked = [pmap.get(str(d)) for d in df["date"]]
     df["sentiment_p"] = [round(float(v[0]), 2) if v is not None and pd.notna(v[0]) else None for v in looked]
     df["sentiment_p_mom_q"] = [round(float(v[1]), 2) if v is not None and pd.notna(v[1]) else None for v in looked]
     df["sentiment_p_downvol_q"] = [round(float(v[2]), 2) if v is not None and pd.notna(v[2]) else None for v in looked]
@@ -374,63 +365,83 @@ def _ma20_agg(recent: pd.DataFrame, target_date: str) -> dict:
     return {"n_above_ma20": int((td["close"] > td["ma20"]).sum()), "n_ma20": int(len(td))}
 
 
-def _fetch_latest_daily(pro, max_back: int = 15):
-    """从今天往回探测，返回第一个 tushare daily 有数据的 (trade_date 'YYYYMMDD', daily_df)。
-    不依赖 trade_cal（代理网关的日历可能滞后好几天），且命中即返回该 df，避免同参数 60 秒频控。"""
-    cur = dt.date.today()
-    for _ in range(max_back):
-        td = cur.strftime("%Y%m%d")
-        try:
-            d = pro.daily(trade_date=td)
-            if d is not None and not d.empty:
-                return td, d
-        except Exception:
-            pass
-        cur -= dt.timedelta(days=1)
-    return None, None
+def update_market_factors(notes: list, zzqa: pd.DataFrame | None = None,
+                          lookback: int = 30, margin_days: int = 60):
+    """回补式增量：补齐最近 lookback 个交易日里缺失的 daily，并整体回刷最近 margin_days 天的融资数据。
 
-
-def update_market_factors(notes: list):
-    """拉最新交易日的全市场 daily + margin，增量更新 market_factors.csv 与 daily_recent.csv。"""
+    T 日融资融券数据要到 T+1 上午才披露，所以 T 日跑时该行 margin 暂为空；下次运行会通过
+    批量回刷补上，从而 T+1 日可算出 T 日的完整 S（S 延后一个交易日）。旧做法只写当天一行，
+    会导致 margin 永久缺失、daily 缺口不补（leverage 的 5 日滚动会连锁 NaN），这里一并修正。
+    """
     mf_path = os.path.join(DATA, "market_factors.csv")
     dr_path = os.path.join(DATA, "daily_recent.csv")
     try:
         pro = get_tushare_pro()
-        target, daily = _fetch_latest_daily(pro)
-        if not target:
-            notes.append("market: 取不到最新交易日 daily"); return
-        ds = f"{target[:4]}-{target[4:6]}-{target[6:8]}"
-        if os.path.exists(mf_path):
-            old = pd.read_csv(mf_path)
-            if not old.empty and str(old["date"].iloc[-1]) >= ds:
-                return  # 已是最新，跳过
-        agg = _agg_daily_one(daily)
-        # 维护最近 35 天逐股 close 缓存，用于算 ma20
-        recent = pd.read_csv(dr_path) if os.path.exists(dr_path) else pd.DataFrame()
-        add = daily[daily["ts_code"].map(_is_a_share)][["ts_code", "close", "pct_chg"]].copy()
-        add["date"] = ds
-        add["close"] = pd.to_numeric(add["close"], errors="coerce")
-        add["pct_chg"] = pd.to_numeric(add["pct_chg"], errors="coerce")
-        add = add.dropna(subset=["close", "pct_chg"])
-        recent = pd.concat([recent, add], ignore_index=True).drop_duplicates(["date", "ts_code"])
-        keep = sorted(recent["date"].dropna().unique())[-35:]
-        recent = recent[recent["date"].isin(keep)].sort_values(["ts_code", "date"])
-        recent.to_csv(dr_path, index=False)
-        agg.update(_ma20_agg(recent, ds))
-        # margin（沪深汇总，剔北交所）
-        m = pro.margin(trade_date=target)
-        if m is not None and not m.empty:
-            m = m[m["exchange_id"].isin(["SSE", "SZSE"])]
-            agg["margin_buy"] = float(pd.to_numeric(m["rzmre"], errors="coerce").sum())
-            agg["margin_repay"] = float(pd.to_numeric(m["rzche"], errors="coerce").sum())
-        else:
-            agg["margin_buy"] = np.nan; agg["margin_repay"] = np.nan
-        agg["date"] = ds
-        new_row = pd.DataFrame([{c: agg.get(c) for c in MF_COLS}])
         old = pd.read_csv(mf_path) if os.path.exists(mf_path) else pd.DataFrame()
-        if not old.empty and "date" in old.columns:
-            old = old[old["date"].astype(str) != ds]
-        pd.concat([old, new_row], ignore_index=True).sort_values("date").to_csv(mf_path, index=False)
+        existing = set(old["date"].astype(str)) if (not old.empty and "date" in old.columns) else set()
+
+        # 参照交易日：用 000985 日期（只含真实交易日，且盘中含当天）
+        if zzqa is None:
+            zzqa = fetch_zzqa_index(notes)
+        today = dt.date.today().strftime("%Y-%m-%d")
+        z_dates = [d for d in pd.to_datetime(zzqa["date"]).dt.strftime("%Y-%m-%d") if d <= today]
+        missing = [d for d in z_dates[-lookback:] if d not in existing]
+
+        # 1) 补齐缺失日的 daily（广度/均线/尾部/成交额）
+        recent = pd.read_csv(dr_path) if os.path.exists(dr_path) else pd.DataFrame()
+        new_rows = []
+        for ds in missing:
+            try:
+                daily = pro.daily(trade_date=ds.replace("-", ""))
+            except Exception as e:  # noqa
+                notes.append(f"market: {ds} daily 拉取失败 {e}")
+                continue
+            if daily is None or daily.empty:
+                continue  # 该日数据尚未出，下次再补
+            agg = _agg_daily_one(daily)
+            add = daily[daily["ts_code"].map(_is_a_share)][["ts_code", "close", "pct_chg"]].copy()
+            add["date"] = ds
+            add["close"] = pd.to_numeric(add["close"], errors="coerce")
+            add["pct_chg"] = pd.to_numeric(add["pct_chg"], errors="coerce")
+            add = add.dropna(subset=["close", "pct_chg"])
+            recent = pd.concat([recent, add], ignore_index=True).drop_duplicates(["date", "ts_code"])
+            agg.update(_ma20_agg(recent, ds))
+            agg["date"] = ds
+            new_rows.append({c: agg.get(c) for c in MF_COLS})
+
+        if new_rows:
+            add_df = pd.DataFrame(new_rows)
+            old = pd.concat([old, add_df], ignore_index=True) if not old.empty else add_df
+            old = old.drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
+
+        # 2) 维护最近 35 天逐股 close 缓存（供次日算 ma20）
+        if not recent.empty:
+            keep = sorted(recent["date"].dropna().unique())[-35:]
+            recent[recent["date"].isin(keep)].sort_values(["ts_code", "date"]).to_csv(dr_path, index=False)
+
+        # 3) 整体回刷最近 margin_days 天的融资数据（沪深汇总，剔北交所）
+        if not old.empty:
+            start = (dt.date.today() - dt.timedelta(days=margin_days)).strftime("%Y%m%d")
+            end = dt.date.today().strftime("%Y%m%d")
+            try:
+                m = pro.margin(start_date=start, end_date=end)
+            except Exception as e:  # noqa
+                m = None
+                notes.append(f"market: margin 批量拉取失败 {e}")
+            if m is not None and not m.empty:
+                m = m[m["exchange_id"].isin(["SSE", "SZSE"])]
+                mg = m.groupby("trade_date").agg(
+                    margin_buy=("rzmre", "sum"), margin_repay=("rzche", "sum")).reset_index()
+                mmap = {d: (b, r) for d, b, r in zip(
+                    pd.to_datetime(mg["trade_date"]).dt.strftime("%Y-%m-%d"),
+                    mg["margin_buy"], mg["margin_repay"])}
+                for i, r in old.iterrows():
+                    d = str(r["date"])
+                    if d in mmap:
+                        old.at[i, "margin_buy"], old.at[i, "margin_repay"] = mmap[d]
+
+        if not old.empty:
+            old.to_csv(mf_path, index=False)
     except Exception as e:  # noqa
         notes.append(f"market 更新失败: {e}")
 
@@ -463,7 +474,7 @@ def compute_s_series(price_df: pd.DataFrame, mkt_df: pd.DataFrame) -> pd.DataFra
 
 
 def _backfill_sentiment_s(s_df: pd.DataFrame):
-    """把历史 sentiment_s 及 6 因子分位回填进 a_share_vix.csv。"""
+    """把历史 sentiment_s 及 6 因子分位回填进 a_share_vix.csv（每行精确匹配该交易日，不借用前值）。"""
     path = os.path.join(DATA, "a_share_vix.csv")
     if not os.path.exists(path) or s_df is None or s_df.empty:
         return
@@ -472,18 +483,9 @@ def _backfill_sentiment_s(s_df: pd.DataFrame):
     s["date"] = pd.to_datetime(s["date"]).dt.strftime("%Y-%m-%d")
     s = s.sort_values("date")
     qcols = [f"q_{f}" for f in S_WEIGHTS]
-    slist = list(zip(s["date"], s["sentiment_s"], *[s[c] for c in qcols]))
+    smap = {row[0]: row for row in zip(s["date"], s["sentiment_s"], *[s[c] for c in qcols])}
 
-    def lookup(d):
-        ds = str(d); best = None
-        for row in slist:
-            if row[0] <= ds:
-                best = row
-            else:
-                break
-        return best
-
-    looked = df["date"].apply(lookup)
+    looked = [smap.get(str(d)) for d in df["date"]]
     df["sentiment_s"] = [round(float(r[1]), 2) if r is not None and pd.notna(r[1]) else None for r in looked]
     for i, f in enumerate(S_WEIGHTS):
         df[f"sentiment_s_{f}_q"] = [round(float(r[2 + i]), 2) if r is not None and pd.notna(r[2 + i]) else None for r in looked]
@@ -957,6 +959,11 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
         latest += f" · P {last[5]:.2f}"
     if last[6] is not None:
         latest += f" · S {last[6]:.2f}"
+    else:
+        # 融资融券 T+1 上午才披露，故当日 S 为空，标注 S 实际更新到哪天
+        last_s = next((r[0] for r in reversed(rows) if r[6] is not None), None)
+        if last_s:
+            latest += f" · S 最新至 {last_s[5:]}（融资数据 T+1 披露）"
     latest += f" · 共 {n} 个交易日"
 
     html = (CHART_TPL
@@ -1012,26 +1019,27 @@ def main():
                 notes.append(f"日期校正 {row['date']}→{trade_date}（按000985最新交易日）")
                 row["date"] = trade_date
         p_df = compute_p_series(zzqa)
-        today_str = now.strftime("%Y-%m-%d")
-        p_today = p_df[p_df["date"].dt.strftime("%Y-%m-%d") <= today_str]
-        if not p_today.empty:
-            last = p_today.iloc[-1]
+        row_date = row["date"]   # 已按 000985 最新交易日校正
+        # P 精确匹配本行交易日，绝不借用前一交易日的值
+        p_exact = p_df[p_df["date"].dt.strftime("%Y-%m-%d") == row_date]
+        if not p_exact.empty:
+            last = p_exact.iloc[-1]
             row["sentiment_p"] = round(float(last["sentiment_p"]), 2)
-            row["sentiment_p_date"] = last["date"].strftime("%Y-%m-%d")
+            row["sentiment_p_date"] = row_date
             row["sentiment_p_mom_q"] = round(float(last["q_momentum"]), 2)
             row["sentiment_p_downvol_q"] = round(float(last["q_downvol"]), 2)
-        # S：先增量更新 market_factors（拉当天全市场 daily + margin），再算 6 因子
-        update_market_factors(notes)
+        # S：回补式更新 market_factors（补缺失 daily + 回刷 margin），再算 6 因子
+        update_market_factors(notes, zzqa=zzqa)
         mkt_path = os.path.join(DATA, "market_factors.csv")
         if os.path.exists(mkt_path):
             mkt = pd.read_csv(mkt_path)
             s_df = compute_s_series(zzqa, mkt)
-            s_today = s_df[s_df["date"].dt.strftime("%Y-%m-%d") <= today_str]
-            if not s_today.empty:
-                last = s_today.iloc[-1]
+            # S 也精确匹配本行交易日：当日融资数据未出时自然为空，T+1 再补（延后一个交易日）
+            s_exact = s_df[s_df["date"].dt.strftime("%Y-%m-%d") == row_date]
+            if not s_exact.empty:
+                last = s_exact.iloc[-1]
                 if pd.notna(last["sentiment_s"]):
                     row["sentiment_s"] = round(float(last["sentiment_s"]), 2)
-                    row["sentiment_s_date"] = last["date"].strftime("%Y-%m-%d")
                     for f in S_WEIGHTS:
                         row[f"sentiment_s_{f}_q"] = round(float(last[f"q_{f}"]), 2)
     except Exception:  # noqa
