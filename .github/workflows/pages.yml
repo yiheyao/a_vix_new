@@ -34,6 +34,9 @@ jobs:
           cp data/vix_chart.html _site/index.html
 
       - uses: actions/configure-pages@v5
+        with:
+          # 首次运行时仓库还没启用 Pages，这里让它自动开启（否则会报 Get Pages site failed）
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
