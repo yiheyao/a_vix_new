@@ -19,6 +19,7 @@ import traceback
 import numpy as np
 import pandas as pd
 import requests
+import tushare as ts
 
 from vix_calc import term_variance, vix_from_terms
 
@@ -214,6 +215,41 @@ def compute_etf_index(kind: str, underlying: str, now: dt.datetime, notes: list)
 ZZQA_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000985,day,,,2000,qfq"
 P_WINDOW, P_MIN_HISTORY = 756, 252
 
+# tushare：复用 stock_skill 的 token 与代理网关；可通过环境变量覆盖（公开仓库建议用 Actions secret）
+TUSHARE_TOKEN = os.environ.get("TUSHARE_TOKEN", "42681a486e6c4b31ae80d052d237543e")
+TUSHARE_GATEWAY = os.environ.get("TUSHARE_GATEWAY", "https://ts.gyzcloud.top/api")
+# 完整情绪指数 S 的 6 因子权重与反向因子（对齐 A 股情绪体系复算包）
+S_WEIGHTS = {"breadth": .20, "ma20": .15, "momentum": .20,
+             "tail5": .15, "downvol": .20, "leverage": .10}
+S_REVERSE = {"tail5", "downvol"}  # 越高越差，分位取反
+
+_TS_PRO = None
+
+
+def get_tushare_pro():
+    """单例 tushare pro 客户端：set_token 后切到代理网关（官方网关对该 token 鉴权失败）。"""
+    global _TS_PRO
+    if _TS_PRO is None:
+        ts.set_token(TUSHARE_TOKEN)
+        _TS_PRO = ts.pro_api()
+        _TS_PRO._DataApi__http_url = TUSHARE_GATEWAY
+    return _TS_PRO
+
+
+def _is_a_share(code: str) -> bool:
+    """是否沪深 A 股（剔除北交所、指数、ETF/基金）：60/68 开头.SH，00/30 开头.SZ。"""
+    if not isinstance(code, str) or not code.endswith((".SH", ".SZ")):
+        return False
+    b = code.split(".")[0]
+    if b.startswith(("510", "511", "512", "513", "515", "516", "518", "588",
+                     "159", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169")):
+        return False
+    if code.endswith(".SH") and not b.startswith(("60", "68")):
+        return False
+    if code.endswith(".SZ") and not b.startswith(("00", "30")):
+        return False
+    return True
+
 
 def fetch_zzqa_index(notes: list) -> pd.DataFrame:
     """抓中证全指 000985 日线，缓存到 data/index_000985.csv；失败时回退到缓存。"""
@@ -302,6 +338,155 @@ def _backfill_sentiment_p(p_df: pd.DataFrame):
     df["sentiment_p"] = [round(float(v[0]), 2) if v is not None and pd.notna(v[0]) else None for v in looked]
     df["sentiment_p_mom_q"] = [round(float(v[1]), 2) if v is not None and pd.notna(v[1]) else None for v in looked]
     df["sentiment_p_downvol_q"] = [round(float(v[2]), 2) if v is not None and pd.notna(v[2]) else None for v in looked]
+    df.to_csv(path, index=False)
+
+
+# ---------- 完整情绪指数 S：6 因子（价格 + 广度 + 资金） ----------
+# 历史 market_factors.csv / daily_recent.csv 由 tools/backfill_market_factors.py 一次性生成
+# （广度/均线/尾部来自 stock_skill 的 a_share.db，margin 来自 tushare），此处每日只增量更新。
+
+MF_COLS = ["date", "n_up", "n_down", "n_flat", "n_traded", "n_above_ma20",
+           "n_ma20", "n_drop5", "amount_yuan", "margin_buy", "margin_repay"]
+
+
+def _agg_daily_one(daily_df: pd.DataFrame) -> dict:
+    """单日全市场 daily -> 广度/尾部/成交额聚合（沪深 A 股口径）。"""
+    d = daily_df[daily_df["ts_code"].map(_is_a_share)].copy()
+    d["pct_chg"] = pd.to_numeric(d["pct_chg"], errors="coerce")
+    d["amount"] = pd.to_numeric(d["amount"], errors="coerce")
+    d = d.dropna(subset=["pct_chg"])
+    pc = d["pct_chg"]
+    return {
+        "n_up": int((pc > 0.005).sum()), "n_down": int((pc < -0.005).sum()),
+        "n_flat": int(((pc >= -0.005) & (pc <= 0.005)).sum()),
+        "n_traded": int(len(d)), "n_drop5": int((pc <= -5).sum()),
+        "amount_yuan": float(d["amount"].sum() * 1000),  # tushare amount 单位千元 -> 元
+    }
+
+
+def _ma20_agg(recent: pd.DataFrame, target_date: str) -> dict:
+    """从最近逐股 close 缓存算 target_date 的站上 20 日线占比聚合。"""
+    d = recent[recent["date"] <= target_date].copy()
+    d = d.sort_values(["ts_code", "date"])
+    d["ma20"] = d.groupby("ts_code")["close"].transform(
+        lambda s: s.rolling(20, min_periods=20).mean())
+    td = d[d["date"] == target_date].dropna(subset=["ma20"])
+    return {"n_above_ma20": int((td["close"] > td["ma20"]).sum()), "n_ma20": int(len(td))}
+
+
+def _fetch_latest_daily(pro, max_back: int = 15):
+    """从今天往回探测，返回第一个 tushare daily 有数据的 (trade_date 'YYYYMMDD', daily_df)。
+    不依赖 trade_cal（代理网关的日历可能滞后好几天），且命中即返回该 df，避免同参数 60 秒频控。"""
+    cur = dt.date.today()
+    for _ in range(max_back):
+        td = cur.strftime("%Y%m%d")
+        try:
+            d = pro.daily(trade_date=td)
+            if d is not None and not d.empty:
+                return td, d
+        except Exception:
+            pass
+        cur -= dt.timedelta(days=1)
+    return None, None
+
+
+def update_market_factors(notes: list):
+    """拉最新交易日的全市场 daily + margin，增量更新 market_factors.csv 与 daily_recent.csv。"""
+    mf_path = os.path.join(DATA, "market_factors.csv")
+    dr_path = os.path.join(DATA, "daily_recent.csv")
+    try:
+        pro = get_tushare_pro()
+        target, daily = _fetch_latest_daily(pro)
+        if not target:
+            notes.append("market: 取不到最新交易日 daily"); return
+        ds = f"{target[:4]}-{target[4:6]}-{target[6:8]}"
+        if os.path.exists(mf_path):
+            old = pd.read_csv(mf_path)
+            if not old.empty and str(old["date"].iloc[-1]) >= ds:
+                return  # 已是最新，跳过
+        agg = _agg_daily_one(daily)
+        # 维护最近 35 天逐股 close 缓存，用于算 ma20
+        recent = pd.read_csv(dr_path) if os.path.exists(dr_path) else pd.DataFrame()
+        add = daily[daily["ts_code"].map(_is_a_share)][["ts_code", "close", "pct_chg"]].copy()
+        add["date"] = ds
+        add["close"] = pd.to_numeric(add["close"], errors="coerce")
+        add["pct_chg"] = pd.to_numeric(add["pct_chg"], errors="coerce")
+        add = add.dropna(subset=["close", "pct_chg"])
+        recent = pd.concat([recent, add], ignore_index=True).drop_duplicates(["date", "ts_code"])
+        keep = sorted(recent["date"].dropna().unique())[-35:]
+        recent = recent[recent["date"].isin(keep)].sort_values(["ts_code", "date"])
+        recent.to_csv(dr_path, index=False)
+        agg.update(_ma20_agg(recent, ds))
+        # margin（沪深汇总，剔北交所）
+        m = pro.margin(trade_date=target)
+        if m is not None and not m.empty:
+            m = m[m["exchange_id"].isin(["SSE", "SZSE"])]
+            agg["margin_buy"] = float(pd.to_numeric(m["rzmre"], errors="coerce").sum())
+            agg["margin_repay"] = float(pd.to_numeric(m["rzche"], errors="coerce").sum())
+        else:
+            agg["margin_buy"] = np.nan; agg["margin_repay"] = np.nan
+        agg["date"] = ds
+        new_row = pd.DataFrame([{c: agg.get(c) for c in MF_COLS}])
+        old = pd.read_csv(mf_path) if os.path.exists(mf_path) else pd.DataFrame()
+        if not old.empty and "date" in old.columns:
+            old = old[old["date"].astype(str) != ds]
+        pd.concat([old, new_row], ignore_index=True).sort_values("date").to_csv(mf_path, index=False)
+    except Exception as e:  # noqa
+        notes.append(f"market 更新失败: {e}")
+
+
+def compute_s_series(price_df: pd.DataFrame, mkt_df: pd.DataFrame) -> pd.DataFrame:
+    """合并 000985 日线与 market_factors，算 6 因子分位及完整情绪指数 S。"""
+    x = price_df.copy()
+    x["date"] = pd.to_datetime(x["date"])
+    m = mkt_df.copy(); m["date"] = pd.to_datetime(m["date"])
+    x = x.merge(m, on="date", how="left").sort_values("date").set_index("date")
+    close = x["close"].astype(float)
+    x["momentum"] = close.pct_change(20)
+    r1 = close.pct_change()
+    x["downvol"] = np.sqrt(252 * r1.clip(upper=0).pow(2).rolling(20, min_periods=20).mean())
+    x["breadth"] = (x["n_up"] - x["n_down"]) / x["n_traded"]
+    x["ma20"] = x["n_above_ma20"] / x["n_ma20"]
+    x["tail5"] = x["n_drop5"] / x["n_traded"]
+    net = x["margin_buy"] - x["margin_repay"]
+    x["leverage"] = (net.rolling(5, min_periods=5).sum() /
+                     x["amount_yuan"].rolling(5, min_periods=5).sum())
+    for f in S_WEIGHTS:
+        q = _rank_past(x[f])
+        if f in S_REVERSE:
+            q = 100 - q
+        x[f"q_{f}"] = q
+    qcols = [f"q_{f}" for f in S_WEIGHTS]
+    x["sentiment_s"] = sum(x[f"q_{f}"] * w for f, w in S_WEIGHTS.items())
+    x.loc[x[qcols].isna().any(axis=1), "sentiment_s"] = np.nan
+    return x[["sentiment_s"] + qcols].reset_index()
+
+
+def _backfill_sentiment_s(s_df: pd.DataFrame):
+    """把历史 sentiment_s 及 6 因子分位回填进 a_share_vix.csv。"""
+    path = os.path.join(DATA, "a_share_vix.csv")
+    if not os.path.exists(path) or s_df is None or s_df.empty:
+        return
+    df = pd.read_csv(path)
+    s = s_df.copy()
+    s["date"] = pd.to_datetime(s["date"]).dt.strftime("%Y-%m-%d")
+    s = s.sort_values("date")
+    qcols = [f"q_{f}" for f in S_WEIGHTS]
+    slist = list(zip(s["date"], s["sentiment_s"], *[s[c] for c in qcols]))
+
+    def lookup(d):
+        ds = str(d); best = None
+        for row in slist:
+            if row[0] <= ds:
+                best = row
+            else:
+                break
+        return best
+
+    looked = df["date"].apply(lookup)
+    df["sentiment_s"] = [round(float(r[1]), 2) if r is not None and pd.notna(r[1]) else None for r in looked]
+    for i, f in enumerate(S_WEIGHTS):
+        df[f"sentiment_s_{f}_q"] = [round(float(r[2 + i]), 2) if r is not None and pd.notna(r[2 + i]) else None for r in looked]
     df.to_csv(path, index=False)
 
 
@@ -458,6 +643,7 @@ CHART_TPL = """<!DOCTYPE html>
   --series-3: #05994F;
   --series-4: #2563EB;
   --series-5: #EA580C;
+  --series-6: #9333EA;
   --font: "SF Pro Text", "PingFang SC", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -474,6 +660,7 @@ CHART_TPL = """<!DOCTYPE html>
     --series-3: #0AB861;
     --series-4: #64B4FF;
     --series-5: #FB923C;
+    --series-6: #C084FC;
   }
 }
 * { box-sizing: border-box; }
@@ -503,6 +690,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .s3 { background: var(--series-3); }
 .s4 { background: var(--series-4); }
 .s5 { background: var(--series-5); }
+.s6 { background: var(--series-6); }
 .chartWrap { position: relative; margin-top: 16px; }
 .chartWrap svg { display: block; width: 100%; height: auto; }
 .grid { stroke: var(--border); stroke-width: 1; opacity: .55; }
@@ -513,12 +701,14 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .line.s3 { stroke: var(--series-3); }
 .line.s4 { stroke: var(--series-4); }
 .line.s5 { stroke: var(--series-5); }
+.line.s6 { stroke: var(--series-6); }
 .pt { stroke: var(--surface); stroke-width: 1.5; }
 .pt.s1 { fill: var(--series-1); }
 .pt.s2 { fill: var(--series-2); }
 .pt.s3 { fill: var(--series-3); }
 .pt.s4 { fill: var(--series-4); }
 .pt.s5 { fill: var(--series-5); }
+.pt.s6 { fill: var(--series-6); }
 .cross { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; pointer-events: none; }
 .hoverDot { stroke: var(--surface); stroke-width: 2; opacity: 0; pointer-events: none; }
 .hoverDot.s1 { fill: var(--series-1); }
@@ -526,6 +716,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .hoverDot.s3 { fill: var(--series-3); }
 .hoverDot.s4 { fill: var(--series-4); }
 .hoverDot.s5 { fill: var(--series-5); }
+.hoverDot.s6 { fill: var(--series-6); }
 .tip {
   position: absolute;
   z-index: 2;
@@ -555,6 +746,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
     <span><i class="dot s3"></i>创业板ETF VIX</span>
     <span><i class="dot s4"></i>科创50ETF VIX</span>
     <span><i class="dot s5"></i>情绪P(000985)</span>
+    <span><i class="dot s6"></i>情绪S(6因子)</span>
   </div>
   <div class="chartWrap">
     <svg viewBox="0 0 720 320" role="img" aria-label="__TITLE__">
@@ -569,6 +761,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       <circle class="hoverDot s3" r="4.5" cx="0" cy="0"/>
       <circle class="hoverDot s4" r="4.5" cx="0" cy="0"/>
       <circle class="hoverDot s5" r="4.5" cx="0" cy="0"/>
+      <circle class="hoverDot s6" r="4.5" cx="0" cy="0"/>
     </svg>
     <div class="tip" hidden>
       <div class="tipDate"></div>
@@ -577,6 +770,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       <div class="tipRow"><i class="dot s3"></i><span>创业板ETF</span><b class="v3">—</b></div>
       <div class="tipRow"><i class="dot s4"></i><span>科创50ETF</span><b class="v4">—</b></div>
       <div class="tipRow"><i class="dot s5"></i><span>情绪P</span><b class="v5">—</b></div>
+      <div class="tipRow"><i class="dot s6"></i><span>情绪S</span><b class="v6">—</b></div>
     </div>
   </div>
 </main>
@@ -591,6 +785,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
   const d3 = svg.querySelector('.hoverDot.s3');
   const d4 = svg.querySelector('.hoverDot.s4');
   const d5 = svg.querySelector('.hoverDot.s5');
+  const d6 = svg.querySelector('.hoverDot.s6');
   const tip = wrap.querySelector('.tip');
   const tipDate = tip.querySelector('.tipDate');
   const v1 = tip.querySelector('.v1');
@@ -598,6 +793,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
   const v3 = tip.querySelector('.v3');
   const v4 = tip.querySelector('.v4');
   const v5 = tip.querySelector('.v5');
+  const v6 = tip.querySelector('.v6');
 
   const hide = () => {
     cross.style.opacity = 0;
@@ -606,6 +802,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
     d3.style.opacity = 0;
     d4.style.opacity = 0;
     d5.style.opacity = 0;
+    d6.style.opacity = 0;
     tip.hidden = true;
   };
 
@@ -647,17 +844,23 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       d5.setAttribute('cy', p.y5);
       d5.style.opacity = 1;
     }
+    if (p.y6 === null) { d6.style.opacity = 0; } else {
+      d6.setAttribute('cx', p.x);
+      d6.setAttribute('cy', p.y6);
+      d6.style.opacity = 1;
+    }
     tipDate.textContent = p.date;
     v1.textContent = p.v1 === null ? '—' : p.v1.toFixed(2);
     v2.textContent = p.v2 === null ? '—' : p.v2.toFixed(2);
     v3.textContent = p.v3 === null ? '—' : p.v3.toFixed(2);
     v4.textContent = p.v4 === null ? '—' : p.v4.toFixed(2);
     v5.textContent = p.v5 === null ? '—' : p.v5.toFixed(2);
+    v6.textContent = p.v6 === null ? '—' : p.v6.toFixed(2);
     tip.style.left = Math.max(12, Math.min(88, p.x / 720 * 100)) + '%';
     const top = Math.min(
       p.y1 === null ? 320 : p.y1, p.y2 === null ? 320 : p.y2,
       p.y3 === null ? 320 : p.y3, p.y4 === null ? 320 : p.y4,
-      p.y5 === null ? 320 : p.y5
+      p.y5 === null ? 320 : p.y5, p.y6 === null ? 320 : p.y6
     );
     tip.style.top = top / 320 * 100 + '%';
     tip.hidden = false;
@@ -678,12 +881,14 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
     rows = []
     vix_cols = ["vix_csi1000", "vix_csi300", "vix_cyb", "vix_kcb"]
     has_p = "sentiment_p" in df.columns
+    has_s = "sentiment_s" in df.columns
     for _, r in df.iterrows():
         vals = [float(r[c]) if c in df.columns and pd.notna(r[c]) else None for c in vix_cols]
         pval = float(r["sentiment_p"]) if has_p and pd.notna(r.get("sentiment_p")) else None
-        if all(v is None for v in vals) and pval is None:
+        sval = float(r["sentiment_s"]) if has_s and pd.notna(r.get("sentiment_s")) else None
+        if all(v is None for v in vals) and pval is None and sval is None:
             continue
-        rows.append((str(r["date"]), vals[0], vals[1], vals[2], vals[3], pval))   # date, v1..v4, v5(P)
+        rows.append((str(r["date"]), vals[0], vals[1], vals[2], vals[3], pval, sval))   # date, v1..v4, v5(P), v6(S)
     if not rows:
         return False
 
@@ -717,7 +922,7 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
     # 折线按连续有值的段拆开，缺失值处留空而不是连直线；前 4 条走左轴，P 走右轴
     series = []
     for key, pos, syfn in ((1, "s1", sy), (2, "s2", sy), (3, "s3", sy),
-                           (4, "s4", sy), (5, "s5", syR)):
+                           (4, "s4", sy), (5, "s5", syR), (6, "s6", syR)):
         pts, dots = [], []
         for i, row in enumerate(rows):
             v = row[key]
@@ -734,12 +939,13 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
 
     points = [{
         "date": row[0], "label": row[0][5:], "x": sx(i),
-        "v1": row[1], "v2": row[2], "v3": row[3], "v4": row[4], "v5": row[5],
+        "v1": row[1], "v2": row[2], "v3": row[3], "v4": row[4], "v5": row[5], "v6": row[6],
         "y1": sy(row[1]) if row[1] is not None else None,
         "y2": sy(row[2]) if row[2] is not None else None,
         "y3": sy(row[3]) if row[3] is not None else None,
         "y4": sy(row[4]) if row[4] is not None else None,
         "y5": syR(row[5]) if row[5] is not None else None,
+        "y6": syR(row[6]) if row[6] is not None else None,
     } for i, row in enumerate(rows)]
 
     last = rows[-1]
@@ -749,6 +955,8 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
             latest += f" · {name} {v:.2f}"
     if last[5] is not None:
         latest += f" · P {last[5]:.2f}"
+    if last[6] is not None:
+        latest += f" · S {last[6]:.2f}"
     latest += f" · 共 {n} 个交易日"
 
     html = (CHART_TPL
@@ -792,7 +1000,8 @@ def main():
             row[f"{label}_{k}"] = val
 
     # 情绪价格参考分 P（中证全指 000985）：只用价格数据，每天可算
-    p_df = None
+    # 完整情绪指数 S（6 因子）：P 的两个价格因子 + 广度/均线/尾部/资金，需要 tushare 全市场数据
+    p_df = s_df = None
     try:
         zzqa = fetch_zzqa_index(notes)
         p_df = compute_p_series(zzqa)
@@ -804,8 +1013,22 @@ def main():
             row["sentiment_p_date"] = last["date"].strftime("%Y-%m-%d")
             row["sentiment_p_mom_q"] = round(float(last["q_momentum"]), 2)
             row["sentiment_p_downvol_q"] = round(float(last["q_downvol"]), 2)
+        # S：先增量更新 market_factors（拉当天全市场 daily + margin），再算 6 因子
+        update_market_factors(notes)
+        mkt_path = os.path.join(DATA, "market_factors.csv")
+        if os.path.exists(mkt_path):
+            mkt = pd.read_csv(mkt_path)
+            s_df = compute_s_series(zzqa, mkt)
+            s_today = s_df[s_df["date"].dt.strftime("%Y-%m-%d") <= today_str]
+            if not s_today.empty:
+                last = s_today.iloc[-1]
+                if pd.notna(last["sentiment_s"]):
+                    row["sentiment_s"] = round(float(last["sentiment_s"]), 2)
+                    row["sentiment_s_date"] = last["date"].strftime("%Y-%m-%d")
+                    for f in S_WEIGHTS:
+                        row[f"sentiment_s_{f}_q"] = round(float(last[f"q_{f}"]), 2)
     except Exception:  # noqa
-        notes.append(f"情绪P计算出错: {traceback.format_exc(limit=1)}")
+        notes.append(f"情绪P/S计算出错: {traceback.format_exc(limit=1)}")
 
     q = fetch_qvix(notes)
     if q is not None and not q.empty:
@@ -823,6 +1046,11 @@ def main():
             _backfill_sentiment_p(p_df)
         except Exception as e:  # noqa
             print(f"情绪P历史回填失败: {e}", file=sys.stderr)
+    if s_df is not None:
+        try:
+            _backfill_sentiment_s(s_df)
+        except Exception as e:  # noqa
+            print(f"情绪S历史回填失败: {e}", file=sys.stderr)
     with open(os.path.join(DATA, "latest.json"), "w", encoding="utf-8") as f:
         json.dump(row, f, ensure_ascii=False, indent=2, default=str)
     try:
