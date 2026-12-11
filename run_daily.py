@@ -510,6 +510,102 @@ def _backfill_sentiment_s(s_df: pd.DataFrame):
 _OFFICIAL_CACHE = {}
 
 
+def _ts_cffex_vix(daily: pd.DataFrame, basic: pd.DataFrame, trade_date: str, opt_code: str):
+    """用 tushare 期权日线回算某个交易日的 30 天 VIX，返回 (vix, info)。
+
+    与实时路径的区别：tushare 只给收盘价、没有买卖价，所以用收盘价同时充当买价/卖价/最新价
+    （与上交所 ETF 期权"仅有最新价"的处理一致）。实测与中间价口径相差约 1%。
+    opt_code：OP000852.SH=中证1000（对应 MO），OP000300.SH=沪深300（对应 IO）。
+    """
+    if daily is None or daily.empty or "close" not in daily.columns:
+        return None, {}
+    d = daily.copy()
+    d["close"] = pd.to_numeric(d["close"], errors="coerce")
+    sub = basic[basic["opt_code"] == opt_code]
+    m = d.merge(sub[["ts_code", "call_put", "exercise_price", "maturity_date"]],
+                on="ts_code", how="inner")
+    now = dt.datetime.combine(pd.to_datetime(trade_date).date(), dt.time(15, 0))
+    m["days"] = (m["maturity_date"] - now).dt.total_seconds() / 86400
+
+    terms = []
+    for mat in sorted(m.loc[m["days"] >= ROLL_DAYS, "maturity_date"].unique()):
+        ch = m[m["maturity_date"] == mat]
+        recs = [(r["exercise_price"], r["call_put"], r["close"], r["close"], r["close"])
+                for _, r in ch.iterrows() if pd.notna(r["close"]) and r["close"] > 0]
+        chain = _chain_from_records(recs)
+        if chain.empty:
+            continue
+        exp = pd.to_datetime(mat).date()
+        minutes = (dt.datetime.combine(exp, dt.time(15, 0)) - now).total_seconds() / 60
+        res = term_variance(chain, minutes, RISK_FREE)
+        if res is None:
+            continue
+        terms.append((mat, res))
+        if len(terms) == 2:
+            break
+    if not terms:
+        return None, {}
+    near = terms[0][1]
+    nxt = terms[1][1] if len(terms) > 1 else None
+    ym = lambda x: pd.to_datetime(x).strftime("%y%m")  # noqa: E731
+    info = {"near": ym(terms[0][0]), "near_days": round(near.minutes / 1440, 2),
+            "near_n": near.n_strikes, "near_F": round(near.F, 2), "source": "tushare",
+            "next": ym(terms[1][0]) if nxt else "",
+            "next_days": round(nxt.minutes / 1440, 2) if nxt else None,
+            "next_n": nxt.n_strikes if nxt else None}
+    return round(vix_from_terms(near, nxt), 2), info
+
+
+def backfill_missing_vix(notes: list, zzqa: pd.DataFrame, lookback: int = 30) -> int:
+    """回补最近 lookback 个交易日里 a_share_vix.csv 缺失的行，返回补上的行数。
+
+    正常情况下每天收盘后由定时任务写入一行；但 Actions 偶发丢任务、本地漏跑，就会永久留空档
+    （表现就是图表里某个交易日不见了）。这里用 tushare 期权日线把缺口补上：
+    中金所 MO/IO 有完整历史，可复算 vix_csi1000 / vix_csi300；ETF 期权没有历史留档，保持为空。
+    """
+    path = os.path.join(DATA, "a_share_vix.csv")
+    if zzqa is None or zzqa.empty or not os.path.exists(path):
+        return 0
+    df = pd.read_csv(path)
+    existing = set(df["date"].astype(str))
+    today = dt.date.today().strftime("%Y-%m-%d")
+    z_dates = [d for d in pd.to_datetime(zzqa["date"]).dt.strftime("%Y-%m-%d") if d <= today]
+    missing = [d for d in z_dates[-lookback:] if d not in existing]
+    if not missing:
+        return 0
+
+    fixed = 0
+    try:
+        pro = get_tushare_pro()
+        basic = pro.opt_basic(exchange="CFFEX")
+        basic["maturity_date"] = pd.to_datetime(basic["maturity_date"])
+        basic["exercise_price"] = pd.to_numeric(basic["exercise_price"], errors="coerce")
+        for ds in missing:
+            r = {"date": ds, "run_time_bj": f"{ds} 15:00"}
+            try:
+                # 一天只拉一次全市场期权日线，两个标的共用
+                daily = pro.opt_daily(trade_date=ds.replace("-", ""), exchange="CFFEX")
+            except Exception as e:  # noqa
+                notes.append(f"回补 {ds} 期权日线拉取失败 {e}")
+                continue
+            for opt_code, label in [("OP000852.SH", "vix_csi1000"), ("OP000300.SH", "vix_csi300")]:
+                try:
+                    v, info = _ts_cffex_vix(daily, basic, ds, opt_code)
+                except Exception as e:  # noqa
+                    notes.append(f"回补 {ds} {label} 失败 {e}")
+                    v, info = None, {}
+                r[label] = v
+                for k, val in info.items():
+                    r[f"{label}_{k}"] = val
+            r["notes"] = "tushare 回补"
+            upsert(path, r)
+            fixed += 1
+        notes.append(f"已用 tushare 回补 {fixed} 个缺失交易日: {','.join(missing)}")
+    except Exception:  # noqa
+        notes.append(f"回补缺失交易日失败: {traceback.format_exc(limit=1)}")
+    return fixed
+
+
 def fetch_cffex_official(product: str, ym: str) -> pd.DataFrame:
     """中金所官网实时报价文件，如 http://www.cffex.com.cn/quote_MO.txt"""
     up = product.upper()
@@ -1023,7 +1119,7 @@ def main():
 
     # 情绪价格参考分 P（中证全指 000985）：只用价格数据，每天可算
     # 完整情绪指数 S（6 因子）：P 的两个价格因子 + 广度/均线/尾部/资金，需要 tushare 全市场数据
-    p_df = s_df = None
+    p_df = s_df = zzqa = None
     try:
         zzqa = fetch_zzqa_index(notes)
         # 用 000985 最新交易日作为本行日期：腾讯日线盘中含当天实时K线、盘前/非交易日只到上一交易日，
@@ -1068,6 +1164,10 @@ def main():
         for name in QVIX_COLS:
             if name in q.columns:
                 row[name] = None if pd.isna(last[name]) else round(float(last[name]), 2)
+
+    # 定时任务漏跑会在图表里永久留下空缺的交易日，这里用 tushare 期权日线把最近缺口补上
+    if zzqa is not None:
+        backfill_missing_vix(notes, zzqa)
 
     row["notes"] = " | ".join(notes)
     upsert(os.path.join(DATA, "a_share_vix.csv"), row)
