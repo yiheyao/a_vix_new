@@ -1,4 +1,4 @@
-name: A股恐慌指数每日计算
+name: A股波动率指数每日计算
 
 on:
   schedule:

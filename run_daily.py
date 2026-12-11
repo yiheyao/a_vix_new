@@ -551,7 +551,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 """
 
 
-def write_chart(csv_path: str, out_path: str, title: str = "A股恐慌指数 VIX 走势") -> bool:
+def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 VIX 走势") -> bool:
     """把 a_share_vix.csv 画成一张自包含 HTML 走势图，供每次运行后直接打开查看。"""
     df = pd.read_csv(csv_path)
     if "vix_csi1000" not in df.columns or "vix_csi300" not in df.columns:
