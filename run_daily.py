@@ -1004,6 +1004,13 @@ def main():
     p_df = s_df = None
     try:
         zzqa = fetch_zzqa_index(notes)
+        # 用 000985 最新交易日作为本行日期：腾讯日线盘中含当天实时K线、盘前/非交易日只到上一交易日，
+        # 因此它就是"这批数据所属的交易日"，可修正凌晨/盘前运行把上一交易日数据错记成运行当天的偏移
+        if not zzqa.empty:
+            trade_date = str(zzqa["date"].iloc[-1])
+            if trade_date != row["date"]:
+                notes.append(f"日期校正 {row['date']}→{trade_date}（按000985最新交易日）")
+                row["date"] = trade_date
         p_df = compute_p_series(zzqa)
         today_str = now.strftime("%Y-%m-%d")
         p_today = p_df[p_df["date"].dt.strftime("%Y-%m-%d") <= today_str]
