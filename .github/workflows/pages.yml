@@ -1,0 +1,41 @@
+name: 发布图表到 GitHub Pages
+
+# GitHub 对 .html 文件只按纯文本返回（网页上看到的是源码，raw 链接也不渲染），
+# 所以这里把 data/vix_chart.html 作为 index.html 发布到 Pages，
+# 提供一个能直接在浏览器里打开、正常显示图表的固定网址。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "data/vix_chart.html"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 组装站点
+        run: |
+          mkdir -p _site
+          cp data/vix_chart.html _site/index.html
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
