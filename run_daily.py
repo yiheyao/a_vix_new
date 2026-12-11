@@ -14,6 +14,7 @@ import math
 import os
 import re
 import sys
+import time
 import traceback
 
 import numpy as np
@@ -88,7 +89,7 @@ def fetch_sina_option_quotes(codes) -> dict:
     for i in range(0, len(codes), 40):
         chunk = codes[i:i + 40]
         url = "https://hq.sinajs.cn/list=" + ",".join("CON_OP_" + c for c in chunk)
-        r = requests.get(url, headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"}, timeout=30)
+        r = _get_retry(url, headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"}, timeout=30)
         r.encoding = "gbk"
         for line in r.text.splitlines():
             if '="' not in line:
@@ -107,6 +108,20 @@ def fetch_sina_option_quotes(codes) -> dict:
 _SZSE_CACHE = None
 
 
+def _get_retry(url, tries=3, **kwargs):
+    """带重试的 GET。交易所接口对海外 IP（如 GitHub Actions）常偶发 ConnectionReset，
+    不重试会直接丢掉近月合约，导致回退到远月、VIX 数值偏差明显。"""
+    last = None
+    for i in range(tries):
+        try:
+            return requests.get(url, **kwargs)
+        except requests.RequestException as e:  # noqa: PERF203
+            last = e
+            if i + 1 < tries:
+                time.sleep(2 * (i + 1))
+    raise last
+
+
 def fetch_szse_options() -> pd.DataFrame:
     """深交所期权合约列表（含标的、类型、行权价、到期日），带进程内缓存。"""
     global _SZSE_CACHE
@@ -114,12 +129,12 @@ def fetch_szse_options() -> pd.DataFrame:
         return _SZSE_CACHE
     url = "http://www.szse.cn/api/report/ShowReport/data"
     params = {"SHOWTYPE": "JSON", "CATALOGID": "ysplbrb", "TABKEY": "tab1", "PAGENO": "1"}
-    js = requests.get(url, params=params, headers={**HEADERS, "Referer": "http://www.szse.cn/"}, timeout=30).json()
+    js = _get_retry(url, params=params, headers={**HEADERS, "Referer": "http://www.szse.cn/"}, timeout=30).json()
     pages = js[0]["metadata"]["pagecount"]
     rows = list(js[0]["data"])
     for page in range(2, pages + 1):
         params["PAGENO"] = str(page)
-        js = requests.get(url, params=params, headers={**HEADERS, "Referer": "http://www.szse.cn/"}, timeout=30).json()
+        js = _get_retry(url, params=params, headers={**HEADERS, "Referer": "http://www.szse.cn/"}, timeout=30).json()
         rows += js[0]["data"]
     df = pd.DataFrame(rows)
     df["strike"] = pd.to_numeric(df["xqj"], errors="coerce")
@@ -149,8 +164,8 @@ def szse_chain(year: int, month: int, underlying: str):
 def sse_chain(year: int, month: int, underlying: str):
     """上交所 ETF 期权（科创50）：合约与最新价来自上证云行情，无买卖价，用最新价代替。"""
     url = f"http://yunhq.sse.com.cn:32041/v1/sho/list/tstyle/{underlying}_{month}"
-    r = requests.get(url, params={"select": "contractid,last,chg_rate,presetpx,exepx"},
-                     headers={**HEADERS, "Referer": "http://www.sse.com.cn/"}, timeout=30)
+    r = _get_retry(url, params={"select": "contractid,last,chg_rate,presetpx,exepx"},
+                   headers={**HEADERS, "Referer": "http://www.sse.com.cn/"}, timeout=30)
     lst = (r.json() or {}).get("list") or []
     records = []
     for item in lst:
