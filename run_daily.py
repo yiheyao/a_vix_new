@@ -16,6 +16,7 @@ import re
 import sys
 import traceback
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -206,6 +207,104 @@ def compute_etf_index(kind: str, underlying: str, now: dt.datetime, notes: list)
     return round(vix, 2), info
 
 
+# ---------- 情绪价格参考分 P（中证全指 000985）----------
+# 算法来自 A_share_sentiment_monitoring 项目的 sentiment.py：
+# P = 0.5 * 动量20日分位 + 0.5 * (100 - 下行半波动分位)，分位基于过去 756 个交易日、不含当日。
+# 中证全指 000985 日线来自腾讯行情（国内站点，直连即可）；取最近 2000 个交易日足够覆盖 756 日窗口
+ZZQA_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000985,day,,,2000,qfq"
+P_WINDOW, P_MIN_HISTORY = 756, 252
+
+
+def fetch_zzqa_index(notes: list) -> pd.DataFrame:
+    """抓中证全指 000985 日线，缓存到 data/index_000985.csv；失败时回退到缓存。"""
+    cache = os.path.join(DATA, "index_000985.csv")
+    try:
+        # 腾讯行情为国内站点，强制直连，避免被本机代理（127.0.0.1:10818）拦截
+        r = requests.get(ZZQA_URL, headers=HEADERS, timeout=40,
+                         proxies={"http": None, "https": None})
+        r.raise_for_status()
+        d = (r.json() or {}).get("data") or {}
+        sub = d.get("sh000985", {}) if isinstance(d, dict) else {}
+        arr = sub.get("qfqday") or sub.get("day") or []
+        if not arr:
+            raise ValueError("返回为空")
+        # 腾讯字段顺序：[date, open, close, high, low, volume, ...]
+        df = pd.DataFrame([(row[0], row[2]) for row in arr if len(row) > 2],
+                          columns=["date", "close"])
+        df["close"] = pd.to_numeric(df["close"], errors="coerce")
+        df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        df = df.dropna().drop_duplicates("date").sort_values("date")
+        df.to_csv(cache, index=False)
+        return df
+    except Exception as e:  # noqa
+        notes.append(f"000985 抓取失败，回退缓存: {e}")
+        if os.path.exists(cache):
+            return pd.read_csv(cache)
+        raise
+
+
+def _rank_past(s: pd.Series, window: int = P_WINDOW, minimum: int = P_MIN_HISTORY) -> pd.Series:
+    """每个值在其之前 window 个观测中的分位（0-100），不含自身；需至少 minimum 个有效点。"""
+    values = s.to_numpy(dtype=float)
+    result = np.full(len(values), np.nan)
+    finite = np.flatnonzero(np.isfinite(values))
+    if not len(finite):
+        return pd.Series(result, index=s.index)
+    first = finite[0]
+    for i, v in enumerate(values):
+        if not np.isfinite(v):
+            continue
+        past = values[max(first, i - window):i]
+        good = past[np.isfinite(past)]
+        if len(good) < minimum or len(good) < .95 * len(past):
+            continue
+        result[i] = 100 * ((good < v).sum() + .5 * (good == v).sum()) / len(good)
+    return pd.Series(result, index=s.index)
+
+
+def compute_p_series(df: pd.DataFrame) -> pd.DataFrame:
+    """输入 000985 日线(date,close)，返回每日 sentiment_p 及两个分项分位。"""
+    x = df.copy()
+    x["date"] = pd.to_datetime(x["date"])
+    x = x.sort_values("date").set_index("date")
+    close = x["close"].astype(float)
+    x["momentum"] = close.pct_change(20)
+    r1 = close.pct_change()
+    x["downvol"] = np.sqrt(252 * r1.clip(upper=0).pow(2).rolling(20, min_periods=20).mean())
+    x["q_momentum"] = _rank_past(x["momentum"])
+    x["q_downvol"] = 100 - _rank_past(x["downvol"])   # 下行波动越高越差，反向
+    x["sentiment_p"] = 0.5 * x["q_momentum"] + 0.5 * x["q_downvol"]
+    return x[["sentiment_p", "q_momentum", "q_downvol"]].reset_index()
+
+
+def _backfill_sentiment_p(p_df: pd.DataFrame):
+    """把历史 sentiment_p 回填进 a_share_vix.csv（每行取 ≤ 该日期的最后一个交易日值）。"""
+    path = os.path.join(DATA, "a_share_vix.csv")
+    if not os.path.exists(path):
+        return
+    df = pd.read_csv(path)
+    p = p_df.copy()
+    p["date"] = pd.to_datetime(p["date"]).dt.strftime("%Y-%m-%d")
+    p = p.sort_values("date")
+    plist = list(zip(p["date"], p["sentiment_p"], p["q_momentum"], p["q_downvol"]))
+
+    def lookup(d):
+        ds = str(d)
+        best = None
+        for pd_, pv, qm, qd in plist:
+            if pd_ <= ds:
+                best = (pv, qm, qd)
+            else:
+                break
+        return best
+
+    looked = df["date"].apply(lookup)
+    df["sentiment_p"] = [round(float(v[0]), 2) if v is not None and pd.notna(v[0]) else None for v in looked]
+    df["sentiment_p_mom_q"] = [round(float(v[1]), 2) if v is not None and pd.notna(v[1]) else None for v in looked]
+    df["sentiment_p_downvol_q"] = [round(float(v[2]), 2) if v is not None and pd.notna(v[2]) else None for v in looked]
+    df.to_csv(path, index=False)
+
+
 _OFFICIAL_CACHE = {}
 
 
@@ -358,6 +457,7 @@ CHART_TPL = """<!DOCTYPE html>
   --series-2: #85FABF;
   --series-3: #05994F;
   --series-4: #2563EB;
+  --series-5: #EA580C;
   --font: "SF Pro Text", "PingFang SC", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -373,6 +473,7 @@ CHART_TPL = """<!DOCTYPE html>
     --series-2: #02743B;
     --series-3: #0AB861;
     --series-4: #64B4FF;
+    --series-5: #FB923C;
   }
 }
 * { box-sizing: border-box; }
@@ -401,6 +502,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .s2 { background: var(--series-2); }
 .s3 { background: var(--series-3); }
 .s4 { background: var(--series-4); }
+.s5 { background: var(--series-5); }
 .chartWrap { position: relative; margin-top: 16px; }
 .chartWrap svg { display: block; width: 100%; height: auto; }
 .grid { stroke: var(--border); stroke-width: 1; opacity: .55; }
@@ -410,17 +512,20 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
 .line.s2 { stroke: var(--series-2); }
 .line.s3 { stroke: var(--series-3); }
 .line.s4 { stroke: var(--series-4); }
+.line.s5 { stroke: var(--series-5); }
 .pt { stroke: var(--surface); stroke-width: 1.5; }
 .pt.s1 { fill: var(--series-1); }
 .pt.s2 { fill: var(--series-2); }
 .pt.s3 { fill: var(--series-3); }
 .pt.s4 { fill: var(--series-4); }
+.pt.s5 { fill: var(--series-5); }
 .cross { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; pointer-events: none; }
 .hoverDot { stroke: var(--surface); stroke-width: 2; opacity: 0; pointer-events: none; }
 .hoverDot.s1 { fill: var(--series-1); }
 .hoverDot.s2 { fill: var(--series-2); }
 .hoverDot.s3 { fill: var(--series-3); }
 .hoverDot.s4 { fill: var(--series-4); }
+.hoverDot.s5 { fill: var(--series-5); }
 .tip {
   position: absolute;
   z-index: 2;
@@ -449,11 +554,13 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
     <span><i class="dot s2"></i>沪深300 VIX</span>
     <span><i class="dot s3"></i>创业板ETF VIX</span>
     <span><i class="dot s4"></i>科创50ETF VIX</span>
+    <span><i class="dot s5"></i>情绪P(000985)</span>
   </div>
   <div class="chartWrap">
     <svg viewBox="0 0 720 320" role="img" aria-label="__TITLE__">
       __GRID__
       __YLABELS__
+      __Y2LABELS__
       __XLABELS__
       __SERIES__
       <line class="cross" x1="0" y1="24" x2="0" y2="256"/>
@@ -461,6 +568,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       <circle class="hoverDot s2" r="4.5" cx="0" cy="0"/>
       <circle class="hoverDot s3" r="4.5" cx="0" cy="0"/>
       <circle class="hoverDot s4" r="4.5" cx="0" cy="0"/>
+      <circle class="hoverDot s5" r="4.5" cx="0" cy="0"/>
     </svg>
     <div class="tip" hidden>
       <div class="tipDate"></div>
@@ -468,6 +576,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       <div class="tipRow"><i class="dot s2"></i><span>沪深300</span><b class="v2">—</b></div>
       <div class="tipRow"><i class="dot s3"></i><span>创业板ETF</span><b class="v3">—</b></div>
       <div class="tipRow"><i class="dot s4"></i><span>科创50ETF</span><b class="v4">—</b></div>
+      <div class="tipRow"><i class="dot s5"></i><span>情绪P</span><b class="v5">—</b></div>
     </div>
   </div>
 </main>
@@ -481,12 +590,14 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
   const d2 = svg.querySelector('.hoverDot.s2');
   const d3 = svg.querySelector('.hoverDot.s3');
   const d4 = svg.querySelector('.hoverDot.s4');
+  const d5 = svg.querySelector('.hoverDot.s5');
   const tip = wrap.querySelector('.tip');
   const tipDate = tip.querySelector('.tipDate');
   const v1 = tip.querySelector('.v1');
   const v2 = tip.querySelector('.v2');
   const v3 = tip.querySelector('.v3');
   const v4 = tip.querySelector('.v4');
+  const v5 = tip.querySelector('.v5');
 
   const hide = () => {
     cross.style.opacity = 0;
@@ -494,6 +605,7 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
     d2.style.opacity = 0;
     d3.style.opacity = 0;
     d4.style.opacity = 0;
+    d5.style.opacity = 0;
     tip.hidden = true;
   };
 
@@ -530,15 +642,22 @@ h1 { margin: 0; font: 500 16px/24px var(--font); }
       d4.setAttribute('cy', p.y4);
       d4.style.opacity = 1;
     }
+    if (p.y5 === null) { d5.style.opacity = 0; } else {
+      d5.setAttribute('cx', p.x);
+      d5.setAttribute('cy', p.y5);
+      d5.style.opacity = 1;
+    }
     tipDate.textContent = p.date;
     v1.textContent = p.v1 === null ? '—' : p.v1.toFixed(2);
     v2.textContent = p.v2 === null ? '—' : p.v2.toFixed(2);
     v3.textContent = p.v3 === null ? '—' : p.v3.toFixed(2);
     v4.textContent = p.v4 === null ? '—' : p.v4.toFixed(2);
+    v5.textContent = p.v5 === null ? '—' : p.v5.toFixed(2);
     tip.style.left = Math.max(12, Math.min(88, p.x / 720 * 100)) + '%';
     const top = Math.min(
       p.y1 === null ? 320 : p.y1, p.y2 === null ? 320 : p.y2,
-      p.y3 === null ? 320 : p.y3, p.y4 === null ? 320 : p.y4
+      p.y3 === null ? 320 : p.y3, p.y4 === null ? 320 : p.y4,
+      p.y5 === null ? 320 : p.y5
     );
     tip.style.top = top / 320 * 100 + '%';
     tip.hidden = false;
@@ -557,29 +676,34 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
     if "vix_csi1000" not in df.columns or "vix_csi300" not in df.columns:
         return False
     rows = []
-    cols = [("vix_csi1000", 1), ("vix_csi300", 2), ("vix_cyb", 3), ("vix_kcb", 4)]
+    vix_cols = ["vix_csi1000", "vix_csi300", "vix_cyb", "vix_kcb"]
+    has_p = "sentiment_p" in df.columns
     for _, r in df.iterrows():
-        vals = [float(r[c]) if c in df.columns and pd.notna(r[c]) else None for c in
-                ("vix_csi1000", "vix_csi300", "vix_cyb", "vix_kcb")]
-        if all(v is None for v in vals):
+        vals = [float(r[c]) if c in df.columns and pd.notna(r[c]) else None for c in vix_cols]
+        pval = float(r["sentiment_p"]) if has_p and pd.notna(r.get("sentiment_p")) else None
+        if all(v is None for v in vals) and pval is None:
             continue
-        rows.append((str(r["date"]), *vals))
+        rows.append((str(r["date"]), vals[0], vals[1], vals[2], vals[3], pval))   # date, v1..v4, v5(P)
     if not rows:
         return False
 
     n = len(rows)
-    vals = [v for row in rows for v in row[1:] if v is not None]
-    lo = max(0, math.floor((min(vals) - 2) / 10) * 10)
-    hi = math.ceil((max(vals) + 2) / 10) * 10
+    # 左轴范围仅由 VIX 四条决定；右轴 P 固定 0-100
+    vvals = [v for row in rows for v in row[1:5] if v is not None]
+    lo = max(0, math.floor((min(vvals) - 2) / 10) * 10) if vvals else 0
+    hi = math.ceil((max(vvals) + 2) / 10) * 10 if vvals else 10
     L, R, T, B = 48, 690, 24, 256
     sx = lambda i: round(L + (R - L) * (i / (n - 1) if n > 1 else 0.5), 1)  # noqa: E731
-    sy = lambda v: round(T + (hi - v) / (hi - lo) * (B - T), 1)  # noqa: E731
+    sy = lambda v: round(T + (hi - v) / (hi - lo) * (B - T), 1)             # 左轴：VIX
+    syR = lambda v: round(T + (100 - v) / 100 * (B - T), 1)                  # 右轴：P 0-100
 
     step = 10 if hi - lo > 18 else 5
     grid = "".join(f'<line class="grid" x1="{L}" y1="{sy(v)}" x2="{R}" y2="{sy(v)}"/>'
                    for v in range(lo, hi + 1, step))
     ylabels = "".join(f'<text class="tick" x="{L - 8}" y="{sy(v) + 4}" text-anchor="end">{v}</text>'
                       for v in range(lo, hi + 1, step))
+    y2labels = "".join(f'<text class="tick" x="{R + 8}" y="{syR(v) + 4}" text-anchor="start">{v}</text>'
+                       for v in (0, 25, 50, 75, 100))
     if n <= 6:
         idxs = list(range(n))
     else:
@@ -590,9 +714,10 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
         x = L if i == 0 else R if i == n - 1 else sx(i)
         xlabels.append(f'<text class="tick" x="{x}" y="{B + 20}" text-anchor="{anchor}">{rows[i][0][5:]}</text>')
 
-    # 折线按连续有值的段拆开，缺失值处留空而不是连直线
+    # 折线按连续有值的段拆开，缺失值处留空而不是连直线；前 4 条走左轴，P 走右轴
     series = []
-    for key, pos in ((1, "s1"), (2, "s2"), (3, "s3"), (4, "s4")):
+    for key, pos, syfn in ((1, "s1", sy), (2, "s2", sy), (3, "s3", sy),
+                           (4, "s4", sy), (5, "s5", syR)):
         pts, dots = [], []
         for i, row in enumerate(rows):
             v = row[key]
@@ -601,26 +726,29 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
                     series.append(f'<polyline class="line {pos}" points="{" ".join(pts)}"/>')
                 pts = []
                 continue
-            pts.append(f"{sx(i)},{sy(v)}")
-            dots.append(f'<circle class="pt {pos}" cx="{sx(i)}" cy="{sy(v)}" r="2.2"/>')
+            pts.append(f"{sx(i)},{syfn(v)}")
+            dots.append(f'<circle class="pt {pos}" cx="{sx(i)}" cy="{syfn(v)}" r="2.2"/>')
         if len(pts) > 1:
             series.append(f'<polyline class="line {pos}" points="{" ".join(pts)}"/>')
         series.extend(dots)
 
     points = [{
         "date": row[0], "label": row[0][5:], "x": sx(i),
-        "v1": row[1], "v2": row[2], "v3": row[3], "v4": row[4],
+        "v1": row[1], "v2": row[2], "v3": row[3], "v4": row[4], "v5": row[5],
         "y1": sy(row[1]) if row[1] is not None else None,
         "y2": sy(row[2]) if row[2] is not None else None,
         "y3": sy(row[3]) if row[3] is not None else None,
         "y4": sy(row[4]) if row[4] is not None else None,
+        "y5": syR(row[5]) if row[5] is not None else None,
     } for i, row in enumerate(rows)]
 
     last = rows[-1]
     latest = f"最新 {last[0]}"
-    for (name, _), v in zip(cols, last[1:]):
+    for name, v in zip(["CSI1000", "CSI300", "CYB", "KCB"], last[1:5]):
         if v is not None:
-            latest += f" · {name.replace('vix_', '').upper()} {v:.2f}"
+            latest += f" · {name} {v:.2f}"
+    if last[5] is not None:
+        latest += f" · P {last[5]:.2f}"
     latest += f" · 共 {n} 个交易日"
 
     html = (CHART_TPL
@@ -628,6 +756,7 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
             .replace("__LATEST__", latest)
             .replace("__GRID__", grid)
             .replace("__YLABELS__", ylabels)
+            .replace("__Y2LABELS__", y2labels)
             .replace("__XLABELS__", "".join(xlabels))
             .replace("__SERIES__", "".join(series))
             .replace("__POINTS__", json.dumps(points, ensure_ascii=False)))
@@ -662,6 +791,22 @@ def main():
         for k, val in info.items():
             row[f"{label}_{k}"] = val
 
+    # 情绪价格参考分 P（中证全指 000985）：只用价格数据，每天可算
+    p_df = None
+    try:
+        zzqa = fetch_zzqa_index(notes)
+        p_df = compute_p_series(zzqa)
+        today_str = now.strftime("%Y-%m-%d")
+        p_today = p_df[p_df["date"].dt.strftime("%Y-%m-%d") <= today_str]
+        if not p_today.empty:
+            last = p_today.iloc[-1]
+            row["sentiment_p"] = round(float(last["sentiment_p"]), 2)
+            row["sentiment_p_date"] = last["date"].strftime("%Y-%m-%d")
+            row["sentiment_p_mom_q"] = round(float(last["q_momentum"]), 2)
+            row["sentiment_p_downvol_q"] = round(float(last["q_downvol"]), 2)
+    except Exception:  # noqa
+        notes.append(f"情绪P计算出错: {traceback.format_exc(limit=1)}")
+
     q = fetch_qvix(notes)
     if q is not None and not q.empty:
         q.to_csv(os.path.join(DATA, "qvix_history.csv"), index=False)
@@ -673,6 +818,11 @@ def main():
 
     row["notes"] = " | ".join(notes)
     upsert(os.path.join(DATA, "a_share_vix.csv"), row)
+    if p_df is not None:
+        try:
+            _backfill_sentiment_p(p_df)
+        except Exception as e:  # noqa
+            print(f"情绪P历史回填失败: {e}", file=sys.stderr)
     with open(os.path.join(DATA, "latest.json"), "w", encoding="utf-8") as f:
         json.dump(row, f, ensure_ascii=False, indent=2, default=str)
     try:
