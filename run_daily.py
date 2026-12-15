@@ -380,6 +380,35 @@ def _ma20_agg(recent: pd.DataFrame, target_date: str) -> dict:
     return {"n_above_ma20": int((td["close"] > td["ma20"]).sum()), "n_ma20": int(len(td))}
 
 
+EM_MARGIN_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+
+
+def fetch_em_margin(notes: list, lookback: int = 90) -> dict:
+    """东方财富融资融券历史（沪深两市合计，单次请求），返回 {日期: (融资买入额, 融资偿还额)}，单位元。
+
+    tushare 的融资数据要等到 T+1 晚上才齐，当天收盘后经常整段为空，会让情绪指数 S 一直算不出来。
+    东方财富 RPTA_RZRQ_LSHJ 更新更早，作为兜底。字段 RZMRE=融资买入额、RZCHE=融资偿还额。
+    与 tushare 沪深两市合计口径实测相差约 0.3%（东财含北交所），对 leverage 分位影响可忽略。
+    """
+    params = {"reportName": "RPTA_RZRQ_LSHJ", "columns": "ALL", "source": "WEB",
+              "sortColumns": "DIM_DATE", "sortTypes": "-1",
+              "pageNumber": "1", "pageSize": str(lookback), "filter": ""}
+    try:
+        r = _get_retry(EM_MARGIN_URL, params=params, timeout=30,
+                       headers={**HEADERS, "Referer": "https://data.eastmoney.com/rzrq/total.html"})
+        rows = (r.json().get("result") or {}).get("data") or []
+        out = {}
+        for it in rows:
+            ds = str(it.get("DIM_DATE") or "")[:10]
+            buy, repay = it.get("RZMRE"), it.get("RZCHE")
+            if ds and buy is not None and repay is not None:
+                out[ds] = (float(buy), float(repay))
+        return out
+    except Exception as e:  # noqa
+        notes.append(f"东财融资数据兜底失败: {e}")
+        return {}
+
+
 def update_market_factors(notes: list, zzqa: pd.DataFrame | None = None,
                           lookback: int = 30, margin_days: int = 60):
     """回补式增量：补齐最近 lookback 个交易日里缺失的 daily，并整体回刷最近 margin_days 天的融资数据。
@@ -438,6 +467,7 @@ def update_market_factors(notes: list, zzqa: pd.DataFrame | None = None,
         if not old.empty:
             start = (dt.date.today() - dt.timedelta(days=margin_days)).strftime("%Y%m%d")
             end = dt.date.today().strftime("%Y%m%d")
+            mmap = {}
             try:
                 m = pro.margin(start_date=start, end_date=end)
             except Exception as e:  # noqa
@@ -450,10 +480,20 @@ def update_market_factors(notes: list, zzqa: pd.DataFrame | None = None,
                 mmap = {d: (b, r) for d, b, r in zip(
                     pd.to_datetime(mg["trade_date"]).dt.strftime("%Y-%m-%d"),
                     mg["margin_buy"], mg["margin_repay"])}
-                for i, r in old.iterrows():
-                    d = str(r["date"])
-                    if d in mmap:
-                        old.at[i, "margin_buy"], old.at[i, "margin_repay"] = mmap[d]
+            # tushare 缺的日期用东方财富补，否则 T 日的 S 要拖到 T+1 晚上才能算出来
+            need = [str(r["date"]) for _, r in old.iterrows()
+                    if str(r["date"]) not in mmap and pd.isna(r["margin_buy"])]
+            if need:
+                em = fetch_em_margin(notes)
+                got = [d for d in need if d in em]
+                for d in got:
+                    mmap.setdefault(d, em[d])   # tushare 已有的日期不覆盖
+                if got:
+                    notes.append(f"tushare 无融资数据，已用东财补 {len(got)} 天")
+            for i, r in old.iterrows():
+                d = str(r["date"])
+                if d in mmap:
+                    old.at[i, "margin_buy"], old.at[i, "margin_repay"] = mmap[d]
 
         if not old.empty:
             old.to_csv(mf_path, index=False)
@@ -510,12 +550,13 @@ def _backfill_sentiment_s(s_df: pd.DataFrame):
 _OFFICIAL_CACHE = {}
 
 
-def _ts_cffex_vix(daily: pd.DataFrame, basic: pd.DataFrame, trade_date: str, opt_code: str):
+def _ts_option_vix(daily: pd.DataFrame, basic: pd.DataFrame, trade_date: str, opt_code: str):
     """用 tushare 期权日线回算某个交易日的 30 天 VIX，返回 (vix, info)。
 
     与实时路径的区别：tushare 只给收盘价、没有买卖价，所以用收盘价同时充当买价/卖价/最新价
     （与上交所 ETF 期权"仅有最新价"的处理一致）。实测与中间价口径相差约 1%。
-    opt_code：OP000852.SH=中证1000（对应 MO），OP000300.SH=沪深300（对应 IO）。
+    opt_code：OP000852.SH=中证1000（对应 MO），OP000300.SH=沪深300（对应 IO），
+    OP159915.SZ=创业板ETF，OP588000.SH=科创50ETF。
     """
     if daily is None or daily.empty or "close" not in daily.columns:
         return None, {}
@@ -556,51 +597,88 @@ def _ts_cffex_vix(daily: pd.DataFrame, basic: pd.DataFrame, trade_date: str, opt
     return round(vix_from_terms(near, nxt), 2), info
 
 
+_TS_BACKFILL_TARGETS = [
+    # (交易所, opt_code, 写入字段)
+    ("CFFEX", "OP000852.SH", "vix_csi1000"),
+    ("CFFEX", "OP000300.SH", "vix_csi300"),
+    ("SZSE", "OP159915.SZ", "vix_cyb"),
+    ("SSE", "OP588000.SH", "vix_kcb"),
+]
+
+
 def backfill_missing_vix(notes: list, zzqa: pd.DataFrame, lookback: int = 30) -> int:
-    """回补最近 lookback 个交易日里 a_share_vix.csv 缺失的行，返回补上的行数。
+    """回补最近 lookback 个交易日里 a_share_vix.csv 空缺或残缺的行，返回实际补上的行数。
 
     正常情况下每天收盘后由定时任务写入一行；但 Actions 偶发丢任务、本地漏跑，就会永久留空档
-    （表现就是图表里某个交易日不见了）。这里用 tushare 期权日线把缺口补上：
-    中金所 MO/IO 有完整历史，可复算 vix_csi1000 / vix_csi300；ETF 期权没有历史留档，保持为空。
+    （表现就是图表里某个交易日不见了，或者某条线在那里断开）。这里用 tushare 期权日线把缺口补上：
+    中金所 MO/IO 复算 vix_csi1000 / vix_csi300，深交所 159915、上交所 588000 的 ETF 期权复算
+    vix_cyb / vix_kcb。已有值不会被覆盖，只补空着的字段。
     """
     path = os.path.join(DATA, "a_share_vix.csv")
     if zzqa is None or zzqa.empty or not os.path.exists(path):
         return 0
+    labels = [t[2] for t in _TS_BACKFILL_TARGETS]
     df = pd.read_csv(path)
-    existing = set(df["date"].astype(str))
     today = dt.date.today().strftime("%Y-%m-%d")
     z_dates = [d for d in pd.to_datetime(zzqa["date"]).dt.strftime("%Y-%m-%d") if d <= today]
-    missing = [d for d in z_dates[-lookback:] if d not in existing]
-    if not missing:
+
+    def _incomplete(d: str) -> bool:
+        hit = df[df["date"].astype(str) == d]
+        if hit.empty:
+            return True
+        row = hit.iloc[-1]
+        return any(pd.isna(row.get(k)) for k in labels)
+
+    todo = [d for d in z_dates[-lookback:] if _incomplete(d)]
+    if not todo:
         return 0
 
     fixed = 0
     try:
         pro = get_tushare_pro()
-        basic = pro.opt_basic(exchange="CFFEX")
-        basic["maturity_date"] = pd.to_datetime(basic["maturity_date"])
-        basic["exercise_price"] = pd.to_numeric(basic["exercise_price"], errors="coerce")
-        for ds in missing:
-            r = {"date": ds, "run_time_bj": f"{ds} 15:00"}
-            try:
-                # 一天只拉一次全市场期权日线，两个标的共用
-                daily = pro.opt_daily(trade_date=ds.replace("-", ""), exchange="CFFEX")
-            except Exception as e:  # noqa
-                notes.append(f"回补 {ds} 期权日线拉取失败 {e}")
-                continue
-            for opt_code, label in [("OP000852.SH", "vix_csi1000"), ("OP000300.SH", "vix_csi300")]:
+        basics = {}
+        for ex in dict.fromkeys(t[0] for t in _TS_BACKFILL_TARGETS):
+            b = pro.opt_basic(exchange=ex)
+            b["maturity_date"] = pd.to_datetime(b["maturity_date"])
+            b["exercise_price"] = pd.to_numeric(b["exercise_price"], errors="coerce")
+            basics[ex] = b
+        for ds in todo:
+            dailies = {}
+            for ex in basics:
                 try:
-                    v, info = _ts_cffex_vix(daily, basic, ds, opt_code)
+                    # 一天每个交易所只拉一次全市场期权日线，同交易所的标的共用
+                    dailies[ex] = pro.opt_daily(trade_date=ds.replace("-", ""), exchange=ex)
+                except Exception as e:  # noqa
+                    notes.append(f"回补 {ds} {ex} 期权日线拉取失败 {e}")
+                    dailies[ex] = None
+            hit = df[df["date"].astype(str) == ds]
+            r = {} if hit.empty else {k: (None if pd.isna(v) else v) for k, v in hit.iloc[-1].items()}
+            r["date"] = ds
+            r.setdefault("run_time_bj", f"{ds} 15:00")
+            filled = False
+            for ex, opt_code, label in _TS_BACKFILL_TARGETS:
+                if r.get(label) is not None:   # 已有真实值就不动，避免把盘中数据抹成空
+                    continue
+                try:
+                    v, info = _ts_option_vix(dailies.get(ex), basics[ex], ds, opt_code)
                 except Exception as e:  # noqa
                     notes.append(f"回补 {ds} {label} 失败 {e}")
                     v, info = None, {}
+                if v is None:
+                    continue
                 r[label] = v
                 for k, val in info.items():
                     r[f"{label}_{k}"] = val
-            r["notes"] = "tushare 回补"
+                filled = True
+            if not filled:
+                continue
+            if not r.get("notes"):
+                r["notes"] = "tushare 回补"
             upsert(path, r)
+            df = pd.read_csv(path)
             fixed += 1
-        notes.append(f"已用 tushare 回补 {fixed} 个缺失交易日: {','.join(missing)}")
+        if fixed:
+            notes.append(f"已用 tushare 回补 {fixed} 个交易日: {','.join(todo)}")
     except Exception:  # noqa
         notes.append(f"回补缺失交易日失败: {traceback.format_exc(limit=1)}")
     return fixed
@@ -1091,31 +1169,38 @@ def write_chart(csv_path: str, out_path: str, title: str = "A股波动率指数 
     return True
 
 
-def main():
+def main(sentiment_only: bool = False):
+    """sentiment_only=True 时只更新情绪指数并重绘图表。
+
+    用途：融资余额要等 T+1 上午 9:15 之后才披露，早上补跑一次才能算出上一交易日的 S。
+    此时盘前期权没有任何报价，绝不能往 a_share_vix.csv 写新行（会把上一交易日的值覆盖成空），
+    所以这种模式既不抓期权、也不 upsert。
+    """
     os.makedirs(DATA, exist_ok=True)
     now = dt.datetime.now(BJ)
     notes = []
     row = {"date": now.strftime("%Y-%m-%d"), "run_time_bj": now.strftime("%Y-%m-%d %H:%M")}
 
-    for product, label in [("mo", "vix_csi1000"), ("io", "vix_csi300")]:
-        try:
-            v, info = compute_index(product, now, notes)
-        except Exception:  # noqa
-            notes.append(f"{product} 计算出错: {traceback.format_exc(limit=1)}")
-            v, info = None, {}
-        row[label] = v
-        for k, val in info.items():
-            row[f"{label}_{k}"] = val
+    if not sentiment_only:
+        for product, label in [("mo", "vix_csi1000"), ("io", "vix_csi300")]:
+            try:
+                v, info = compute_index(product, now, notes)
+            except Exception:  # noqa
+                notes.append(f"{product} 计算出错: {traceback.format_exc(limit=1)}")
+                v, info = None, {}
+            row[label] = v
+            for k, val in info.items():
+                row[f"{label}_{k}"] = val
 
-    for kind, underlying, label in ETF_INDEXES:
-        try:
-            v, info = compute_etf_index(kind, underlying, now, notes)
-        except Exception:  # noqa
-            notes.append(f"{underlying} 计算出错: {traceback.format_exc(limit=1)}")
-            v, info = None, {}
-        row[label] = v
-        for k, val in info.items():
-            row[f"{label}_{k}"] = val
+        for kind, underlying, label in ETF_INDEXES:
+            try:
+                v, info = compute_etf_index(kind, underlying, now, notes)
+            except Exception:  # noqa
+                notes.append(f"{underlying} 计算出错: {traceback.format_exc(limit=1)}")
+                v, info = None, {}
+            row[label] = v
+            for k, val in info.items():
+                row[f"{label}_{k}"] = val
 
     # 情绪价格参考分 P（中证全指 000985）：只用价格数据，每天可算
     # 完整情绪指数 S（6 因子）：P 的两个价格因子 + 广度/均线/尾部/资金，需要 tushare 全市场数据
@@ -1156,21 +1241,23 @@ def main():
     except Exception:  # noqa
         notes.append(f"情绪P/S计算出错: {traceback.format_exc(limit=1)}")
 
-    q = fetch_qvix(notes)
-    if q is not None and not q.empty:
-        q.to_csv(os.path.join(DATA, "qvix_history.csv"), index=False)
-        last = q.iloc[-1]
-        row["qvix_date"] = str(last["date"])
-        for name in QVIX_COLS:
-            if name in q.columns:
-                row[name] = None if pd.isna(last[name]) else round(float(last[name]), 2)
+    q = None
+    if not sentiment_only:
+        q = fetch_qvix(notes)
+        if q is not None and not q.empty:
+            q.to_csv(os.path.join(DATA, "qvix_history.csv"), index=False)
+            last = q.iloc[-1]
+            row["qvix_date"] = str(last["date"])
+            for name in QVIX_COLS:
+                if name in q.columns:
+                    row[name] = None if pd.isna(last[name]) else round(float(last[name]), 2)
 
-    # 定时任务漏跑会在图表里永久留下空缺的交易日，这里用 tushare 期权日线把最近缺口补上
-    if zzqa is not None:
-        backfill_missing_vix(notes, zzqa)
+        # 定时任务漏跑会在图表里永久留下空缺的交易日，这里用 tushare 期权日线把最近缺口补上
+        if zzqa is not None:
+            backfill_missing_vix(notes, zzqa)
 
-    row["notes"] = " | ".join(notes)
-    upsert(os.path.join(DATA, "a_share_vix.csv"), row)
+        row["notes"] = " | ".join(notes)
+        upsert(os.path.join(DATA, "a_share_vix.csv"), row)
     if p_df is not None:
         try:
             _backfill_sentiment_p(p_df)
@@ -1181,17 +1268,20 @@ def main():
             _backfill_sentiment_s(s_df)
         except Exception as e:  # noqa
             print(f"情绪S历史回填失败: {e}", file=sys.stderr)
-    with open(os.path.join(DATA, "latest.json"), "w", encoding="utf-8") as f:
-        json.dump(row, f, ensure_ascii=False, indent=2, default=str)
+    if not sentiment_only:
+        with open(os.path.join(DATA, "latest.json"), "w", encoding="utf-8") as f:
+            json.dump(row, f, ensure_ascii=False, indent=2, default=str)
     try:
         write_chart(os.path.join(DATA, "a_share_vix.csv"), os.path.join(DATA, "vix_chart.html"))
     except Exception as e:  # noqa
         print(f"图表生成失败: {e}", file=sys.stderr)
     print(json.dumps(row, ensure_ascii=False, indent=2, default=str))
 
+    if sentiment_only:
+        return
     if row.get("vix_csi1000") is None and row.get("vix_csi300") is None and q is None:
         sys.exit("所有数据源都失败")
 
 
 if __name__ == "__main__":
-    main()
+    main(sentiment_only="--sentiment-only" in sys.argv)

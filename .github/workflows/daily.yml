@@ -1,5 +1,11 @@
 name: A股波动率指数每日计算
 
+# GitHub 自带的 schedule 对新建仓库经常延迟十几小时、甚至整天丢弃（实测 12-14 全天未触发），
+# 所以生产上建议再挂一个外部定时器（如 cron-job.org）直接调 workflow_dispatch，绕开它的调度器：
+#   工作日 09:15 北京时间  POST /repos/yiheyao/a_vix_new/actions/workflows/daily.yml/dispatches
+#                        {"ref":"main","inputs":{"mode":"sentiment"}}   只补上一交易日的 S
+#   工作日 15:40 北京时间  同上，body 换成 {"ref":"main","inputs":{"mode":"full"}}  算全套
+#
 on:
   schedule:
     # 北京时间周一至周五 15:37（UTC 07:37），收盘后运行；GitHub 定时可能延迟几分钟到半小时
@@ -7,7 +13,19 @@ on:
     # 备份时点：北京时间 20:07（UTC 12:07）。GitHub 的定时任务是尽力而为，偶发整次丢弃，
     # 一丢就会在图表里永久缺一天；同一天跑两次按日期覆盖，不会重复，只留最后一次快照
     - cron: "7 12 * * 1-5"
-  workflow_dispatch: {}
+    # 北京时间 09:15（UTC 01:15）：融资余额 T+1 上午才披露，早上补一次才算得出上一交易日的 S。
+    # 这个时点盘前没有期权报价，只更新情绪指数，不抓 VIX、不写新行
+    - cron: "15 1 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "运行模式（auto=按定时点自动判断，full=算全套 VIX，sentiment=只补情绪指数）"
+        type: choice
+        options:
+          - auto
+          - full
+          - sentiment
+        default: auto
 
 permissions:
   contents: write
@@ -31,7 +49,21 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: 抓取数据并计算
-        run: python run_daily.py
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ -z "$MODE" ]; then MODE=auto; fi
+          if [ "$MODE" = "auto" ]; then
+            # 早上 9:15 那次只补情绪指数；其余时点算全套
+            if [ "$SCHEDULE" = "15 1 * * 1-5" ]; then MODE=sentiment; else MODE=full; fi
+          fi
+          echo "运行模式: $MODE"
+          if [ "$MODE" = "sentiment" ]; then
+            python run_daily.py --sentiment-only
+          else
+            python run_daily.py
+          fi
 
       - name: 提交结果
         if: always()
