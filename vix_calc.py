@@ -68,21 +68,21 @@ def term_variance(chain: pd.DataFrame, minutes: float, r: float) -> Optional[Ter
         return None
     K0 = below.strike.max()
 
-    # 选取虚值期权：从 K0 向外走，遇到连续两个零买价就停止，零买价的行权价不计入
+    # 选取虚值期权：从 K0 向外走，遇到连续两个无有效 Q 的行权价就停止
+    # Q 用 mid(bid, ask, last) 计算——盘前抓的链 bid/ask 可能全为 -1，但 last（昨收/结算价）仍可用
     selected = []  # (strike, Q)
     i0 = df.index[df.strike == K0][0]
     # 看跌（向下）
     zeros = 0
     for i in range(i0 - 1, -1, -1):
         row = df.loc[i]
-        if not (row.put_bid > 0):
+        if math.isnan(row.put_mid):
             zeros += 1
             if zeros >= 2:
                 break
             continue
         zeros = 0
-        if not math.isnan(row.put_mid):
-            selected.append((row.strike, row.put_mid))
+        selected.append((row.strike, row.put_mid))
     # K0
     k0row = df.loc[i0]
     q0 = pd.Series([k0row.call_mid, k0row.put_mid]).dropna()
@@ -93,14 +93,13 @@ def term_variance(chain: pd.DataFrame, minutes: float, r: float) -> Optional[Ter
     zeros = 0
     for i in range(i0 + 1, len(df)):
         row = df.loc[i]
-        if not (row.call_bid > 0):
+        if math.isnan(row.call_mid):
             zeros += 1
             if zeros >= 2:
                 break
             continue
         zeros = 0
-        if not math.isnan(row.call_mid):
-            selected.append((row.strike, row.call_mid))
+        selected.append((row.strike, row.call_mid))
 
     sel = pd.DataFrame(selected, columns=["K", "Q"]).sort_values("K").reset_index(drop=True)
     if len(sel) < 3:
