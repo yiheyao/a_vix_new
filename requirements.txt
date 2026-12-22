@@ -1,5 +1,5 @@
 requests>=2.31
 pandas>=2.0
 numpy>=1.24
-tushare>=1.4
+tushare==1.4.24
 six>=1.16
