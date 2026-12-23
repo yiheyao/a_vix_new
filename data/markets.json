@@ -1,5 +1,5 @@
 {
- "generated_utc": "2026-12-23 01:15",
+ "generated_utc": "2026-12-23 01:17",
  "series": {
   "上证指数": {
    "date": "2026-12-22",
@@ -243,33 +243,6 @@
    "group": "港股",
    "symbol": "qq:hkHSCEI",
    "volume_unit": "成交量"
-  },
-  "恒生医疗保健": {
-   "date": "2026-12-22",
-   "close": 3578.79,
-   "chg_1d_pct": -0.76,
-   "chg_5d_pct": 3.15,
-   "chg_21d_pct": 8.94,
-   "ma20": 3499.421,
-   "ma60": 3561.672,
-   "low_52w": 3011.3,
-   "high_52w": 4286.88,
-   "pos_52w_pct": 44.5,
-   "is_52w_low": false,
-   "last5": [
-    3522.4,
-    3522.54,
-    3561.38,
-    3606.26,
-    3578.79
-   ],
-   "vol_last": 11867001088.0,
-   "vol_vs_5d_avg": 1.05,
-   "vol_vs_20d_avg": 0.88,
-   "vol_5d_vs_20d": 0.83,
-   "group": "港股",
-   "symbol": "em:124.HSHCI",
-   "volume_unit": "成交额(元)"
   },
   "标普500": {
    "date": "2026-12-22",
@@ -519,12 +492,12 @@
   },
   "美元指数": {
    "date": "2026-12-22",
-   "close": 106.145,
-   "chg_1d_pct": -0.01,
+   "close": 106.14,
+   "chg_1d_pct": -0.02,
    "chg_5d_pct": 0.4,
-   "chg_21d_pct": 2.25,
-   "ma20": 105.1748,
-   "ma60": 103.2778,
+   "chg_21d_pct": 2.24,
+   "ma20": 105.1745,
+   "ma60": 103.2777,
    "low_52w": 96.22,
    "high_52w": 106.62,
    "pos_52w_pct": 95.4,
@@ -534,7 +507,7 @@
     106.05,
     106.29,
     106.16,
-    106.145
+    106.14
    ],
    "group": "宏观",
    "symbol": "DX-Y.NYB",
@@ -565,22 +538,22 @@
   },
   "黄金期货": {
    "date": "2026-12-22",
-   "close": 3617.7,
-   "chg_1d_pct": -0.5,
-   "chg_5d_pct": -3.22,
-   "chg_21d_pct": 2.91,
-   "ma20": 3693.515,
-   "ma60": 3921.695,
+   "close": 3617.0,
+   "chg_1d_pct": -0.52,
+   "chg_5d_pct": -3.24,
+   "chg_21d_pct": 2.89,
+   "ma20": 3693.48,
+   "ma60": 3921.6833,
    "low_52w": 3515.3999,
    "high_52w": 5318.3999,
-   "pos_52w_pct": 5.7,
+   "pos_52w_pct": 5.6,
    "is_52w_low": false,
    "last5": [
     3638.8,
     3734.6001,
     3677.8999,
     3635.8999,
-    3617.7
+    3617.0
    ],
    "group": "宏观",
    "symbol": "GC=F",
@@ -588,22 +561,22 @@
   },
   "WTI原油期货": {
    "date": "2026-12-22",
-   "close": 84.28,
-   "chg_1d_pct": 2.86,
-   "chg_5d_pct": 10.78,
-   "chg_21d_pct": 0.36,
-   "ma20": 81.902,
-   "ma60": 89.1942,
+   "close": 84.22,
+   "chg_1d_pct": 2.78,
+   "chg_5d_pct": 10.7,
+   "chg_21d_pct": 0.29,
+   "ma20": 81.899,
+   "ma60": 89.1932,
    "low_52w": 55.99,
    "high_52w": 112.95,
-   "pos_52w_pct": 49.7,
+   "pos_52w_pct": 49.6,
    "is_52w_low": false,
    "last5": [
     78.34,
     81.51,
     81.25,
     81.94,
-    84.28
+    84.22
    ],
    "group": "宏观",
    "symbol": "CL=F",
@@ -611,24 +584,24 @@
   },
   "比特币": {
    "date": "2026-12-23",
-   "close": 47341.2188,
-   "chg_1d_pct": 5.24,
-   "chg_5d_pct": 5.74,
-   "chg_21d_pct": -20.6,
-   "ma20": 46591.8051,
-   "ma60": 61791.1137,
+   "close": 47361.9297,
+   "chg_1d_pct": 5.29,
+   "chg_5d_pct": 5.78,
+   "chg_21d_pct": -20.56,
+   "ma20": 46592.8406,
+   "ma60": 61791.4589,
    "low_52w": 43018.3359,
    "high_52w": 86602.9141,
-   "pos_52w_pct": 9.9,
+   "pos_52w_pct": 10.0,
    "is_52w_low": false,
    "last5": [
     45702.8281,
     47046.8398,
     46406.3281,
     44984.3203,
-    47341.2188
+    47361.9297
    ],
-   "vol_last": 31754442752.0,
+   "vol_last": 31756630016.0,
    "vol_vs_5d_avg": 1.44,
    "vol_vs_20d_avg": 0.81,
    "vol_5d_vs_20d": 0.57,
@@ -636,31 +609,22 @@
    "symbol": "BTC-USD",
    "volume_unit": "成交量"
   },
-  "沪深两市成交额": {
-   "group": "A股",
-   "symbol": "em:上证+深成",
-   "date": "2026-12-22",
-   "close": 14340.0,
-   "unit": "亿元",
-   "avg_5d": 13622.0,
-   "avg_20d": 16142.0,
-   "max_1y": 39415.0,
-   "min_1y": 13051.0
-  },
   "美国经济政策不确定性EPU(日度)": {
    "group": "不确定性",
    "symbol": "FRED:USEPUINDXD",
-   "date": "2026-12-21",
-   "close": 543.4,
-   "avg_7d": 523.0,
-   "avg_30d": 453.2,
+   "date": "2026-12-22",
+   "close": 297.1,
+   "avg_7d": 510.7,
+   "avg_30d": 441.8,
    "avg_1y": 350.5,
-   "pctile_1y_of_7d_avg": 94.0,
+   "pctile_1y_of_7d_avg": 92.9,
    "note": "EPU 日度数据噪声大，看7日均值；数据通常滞后1-2天"
   }
  },
  "errors": [
   "恒生医疗保健 qq:hkHSHCI: 腾讯无数据",
-  "离岸人民币USD/CNH CNH=X: 数据太少"
+  "恒生医疗保健 em:124.HSHCI: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
+  "离岸人民币USD/CNH CNH=X: 数据太少",
+  "两市成交额: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))"
  ]
 }
