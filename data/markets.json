@@ -1,5 +1,5 @@
 {
- "generated_utc": "2026-12-25 07:40",
+ "generated_utc": "2026-12-26 01:05",
  "series": {
   "上证指数": {
    "date": "2026-12-25",
@@ -541,23 +541,23 @@
    "volume_unit": "成交量"
   },
   "离岸人民币USD/CNH": {
-   "date": "2026-12-25",
-   "close": 6.6826,
-   "chg_1d_pct": -0.34,
-   "chg_5d_pct": -0.34,
-   "chg_21d_pct": 0.28,
-   "ma20": 6.6825,
-   "ma60": 6.6793,
+   "date": "2026-12-24",
+   "close": 6.7052,
+   "chg_1d_pct": 0.0,
+   "chg_5d_pct": -0.09,
+   "chg_21d_pct": 0.62,
+   "ma20": 6.6816,
+   "ma60": 6.6796,
    "low_52w": 6.648,
-   "high_52w": 6.9775,
-   "pos_52w_pct": 10.5,
+   "high_52w": 6.9835,
+   "pos_52w_pct": 17.0,
    "is_52w_low": false,
    "last5": [
     6.7052,
     6.7052,
     6.7052,
     6.7052,
-    6.6826
+    6.7052
    ],
    "group": "宏观",
    "symbol": "CNY=X",
@@ -618,42 +618,31 @@
    "volume_unit": "成交量"
   },
   "比特币": {
-   "date": "2026-12-25",
-   "close": 49541.0312,
-   "chg_1d_pct": 0.72,
-   "chg_5d_pct": 6.75,
-   "chg_21d_pct": 9.22,
-   "ma20": 46853.41,
-   "ma60": 60216.9156,
+   "date": "2026-12-26",
+   "close": 49810.6211,
+   "chg_1d_pct": 1.27,
+   "chg_5d_pct": 7.34,
+   "chg_21d_pct": 9.82,
+   "ma20": 46866.8895,
+   "ma60": 60221.4087,
    "low_52w": 43018.3359,
    "high_52w": 86602.9141,
-   "pos_52w_pct": 15.0,
+   "pos_52w_pct": 15.6,
    "is_52w_low": false,
    "last5": [
     44984.3203,
     47983.5195,
     46998.7852,
     49187.4961,
-    49541.0312
+    49810.6211
    ],
-   "vol_last": 34413776896.0,
-   "vol_vs_5d_avg": 1.38,
-   "vol_vs_20d_avg": 1.12,
-   "vol_5d_vs_20d": 0.72,
+   "vol_last": 25769064448.0,
+   "vol_vs_5d_avg": 1.03,
+   "vol_vs_20d_avg": 0.84,
+   "vol_5d_vs_20d": 0.68,
    "group": "宏观",
    "symbol": "BTC-USD",
    "volume_unit": "成交量"
-  },
-  "沪深两市成交额": {
-   "group": "A股",
-   "symbol": "em:上证+深成",
-   "date": "2026-12-25",
-   "close": 12265.0,
-   "unit": "亿元",
-   "avg_5d": 13300.0,
-   "avg_20d": 15936.0,
-   "max_1y": 39415.0,
-   "min_1y": 11983.0
   },
   "美国经济政策不确定性EPU(日度)": {
    "group": "不确定性",
@@ -669,6 +658,7 @@
  },
  "errors": [
   "恒生医疗保健 qq:hkHSHCI: 腾讯无数据",
-  "离岸人民币USD/CNH CNH=X: 数据太少"
+  "离岸人民币USD/CNH CNH=X: 数据太少",
+  "两市成交额: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))"
  ]
 }
